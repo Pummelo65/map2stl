@@ -2,8 +2,9 @@
 
 A static web app: TypeScript, [Vite](https://vite.dev), [MapLibre GL JS](https://maplibre.org)
 for the map, [Three.js](https://threejs.org) for 3D. No backend: the browser talks
-directly to public open-data services. The one exception is the bug report, sent through a
-Cloudflare Pages Function (`functions/api/bug-report.ts`).
+directly to public open-data services. The two exceptions are Cloudflare Pages Functions:
+the bug report (`functions/api/bug-report.ts`), and a byte range of Hamburg's terrain
+archive (`functions/api/hh-dgm.ts`), which the city's host won't let a page read directly.
 
 ```sh
 npm run dev      # dev server with hot reload, http://localhost:5173
@@ -60,8 +61,8 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
    together. The quick version is handed over as soon as it's ready; the function resolves
    with the full one. Overpass is asked in parts sized by the answer predicted from the
    quick data, and sea depths come from `bathymetry.ts` when the area has sea. The quick
-   version goes with the tiles' ground; where a state has its own terrain (`official-terrain.ts`),
-   the full one stands on it.
+   version goes with the tiles' ground; where a state or city has its own terrain
+   (`official-terrain.ts`), the full one stands on it.
 3. **OsmData** (`osm.ts`): the common format both sources produce: buildings, roads,
    railways, water areas and lines, green areas, trees, structures, surfaces, paved areas.
    Coordinates are `[lng, lat]`; widths and heights in meters.
@@ -91,7 +92,8 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/coast.ts` | Sea polygons rebuilt from coastline lines, or the tiles' ocean where they can't tell |
 | `src/terrain.ts` | Terrarium tiles → elevation grid, sampling; where a terrain's heights are from (`TerrainSource`) |
 | `src/bathymetry.ts` | Sea depths: EMODnet in European seas, NOAA ETOPO 2022 and coastal DEMs elsewhere |
-| `src/official-terrain.ts` | Official terrain where a state has one (Lower Saxony's DGM1, 1 km GeoTIFFs of laser-scanned ground): read into the tiles' grid, so official buildings stand on the ground; tiles' heights past the state's border, the seam eased |
+| `src/official-terrain.ts` | Official terrain where a state or city has one (Lower Saxony's DGM1, squares listed by an ArcGIS index; Hamburg's DGM1, squares in one zip read by ranges): read into the tiles' grid, so official buildings stand on the ground; tiles' heights past the border, the seam eased |
+| `src/zip-range.ts` | A zip archive on a server, read a byte range at a time: its directory, then one file (Hamburg's terrain squares) |
 | `src/arcgis-index.ts` | An ArcGIS feature layer queried by box: the indexes of the official sheets and terrain tiles |
 | `src/utm.ts` | UTM ↔ longitude/latitude (Krüger's series), for Germany's official data |
 | `src/official-sources.ts` | Where official 3D buildings exist (swissBUILDINGS3D, 3DBAG, PLATEAU, Hamburg, Lower Saxony, Helsinki, Hong Kong): 3D Tiles, or map sheets; free of three.js |
@@ -127,6 +129,8 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/viewer/gltf.ts` | The 3D view as GLB / glTF: relief baked into the texture, trees as one mesh |
 | `src/bug-report.ts` | The "?" bug report: message, context, screenshot, recent errors; posted to the function, or zipped |
 | `functions/api/bug-report.ts` | Cloudflare Pages Function: turns a report into a GitHub issue (files on the `bug-reports` branch) |
+| `functions/api/hh-dgm.ts` | Cloudflare Pages Function: hands the app a byte range of Hamburg's terrain archive (its host sends no cross-origin permission); each range kept in the edge cache |
+| `functions/_lib/hh-dgm.ts` | That pass-through's logic, shared with the dev server (a plugin in `vite.config.ts` stands in for the function) |
 | `src/dev-log.ts` | Dev server only: records from real use (each request's size and time) to `debug/*.jsonl` |
 | `src/flatten.ts` | Takes big buildings' bumps out of the worldwide terrain tiles |
 | `src/viewer/scene-objects.ts`, `src/viewer/objects-worker.ts` | The 3D view's objects built in a worker, as arrays |

@@ -1,24 +1,31 @@
-// Official ground, where a state publishes one: Lower Saxony's DGM1, the terrain its LoD2
-// buildings stand on. The AWS tiles are a radar surface model, about 30 m apart: in a town it
-// lies some meters above the street (measured against the LoD2 floors: Hannover, 4 m above them
-// at the median, one building in 16 within a meter), so an official building, which stands at
-// its true height, would be buried in it. The state's model has a height every meter, from
-// laser scanning: 0.2 m above the floors at the median (not 0: a floor is laid at its
-// building's lowest corner), in the same height system as the buildings.
+// Official ground, where a state or a city publishes one: the ground its official buildings
+// stand on. The AWS tiles are a radar surface model, about 30 m apart: in a town it lies some
+// meters above the street (measured against the LoD2 floors: Hannover, 4 m above them at the
+// median, one building in 16 within a meter; Hamburg's center, 8 m, one in 50), so an official
+// building, which stands at its true height, would be buried in it. The official models have a
+// height every meter, from laser scanning: 0.2 m above the floors at the median in Hannover,
+// 0.6 m in Hamburg (not 0: a floor is laid at its building's lowest corner), in the same height
+// system as the buildings.
 //
-// An ArcGIS feature layer is the index, as for the buildings (official-sheets.ts): a feature
-// per square kilometre holding the address of a GeoTIFF, 1000 by 1000 float meters in
-// ETRS89 / UTM 32N, -9999 where there's no data. A third of the squares are listed twice,
-// from an older survey and a newer one: the newer is taken.
+// Two grounds, each squares of a kilometre as GeoTIFFs, 1000 by 1000 float meters in
+// ETRS89 / UTM 32N (utm.ts), where a point has no data marked as such:
+// - Lower Saxony's DGM1 (official-sheets.ts has its buildings): an ArcGIS feature layer is the
+//   index, a feature per square holding the file's address. A third of the squares are listed
+//   twice, from an older survey and a newer one: the newer is taken.
+// - Hamburg's DGM1: all squares in one 1.3 GB zip on the city's archive, a host that sends no
+//   cross-origin permission. The site's /api/hh-dgm function hands over a byte range at a time
+//   (functions/api/hh-dgm.ts; the dev server stands in for it), and the zip's directory says
+//   where each square is (zip-range.ts).
 //
 // The heights go into the grid the tiles made (as coarse as that is, about 6 m), so everything
-// made from a terrain is as it was. Past the state's border the tiles' heights stay, and the
-// seam between the two is averaged over a few cells. Where the model can't be had, the tiles'
-// ground stays.
+// made from a terrain is as it was. Past a ground's border the tiles' heights stay, and the seam
+// between the two is averaged over a few cells. Where a ground can't be had, the tiles' ground
+// stays.
 
 import { indexOver } from './arcgis-index';
 import { pixelLngLat, type Terrain, type TerrainSource } from './terrain';
 import { lonLatToUtm } from './utm';
+import { RemoteZip } from './zip-range';
 
 type Box = [number, number, number, number];
 
@@ -26,6 +33,14 @@ export const LGLN_DGM1: TerrainSource = {
   name: 'LGLN DGM1',
   license: 'CC BY 4.0',
   credit: 'terrain: LGLN DGM1 (CC BY 4.0), resampled, https://ni-lgln-opengeodata.hub.arcgis.com/pages/digitales-gel-ndemodell-dgm1',
+  resolutionM: 1,
+};
+
+export const HH_DGM1: TerrainSource = {
+  name: 'LGV Hamburg DGM1',
+  license: 'dl-de/by-2-0',
+  credit:
+    'terrain: DGM1 Hamburg by Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV) (Datenlizenz Deutschland – Namensnennung 2.0), resampled, https://suche.transparenz.hamburg.de/dataset/gelaendemodelle-hamburg-dgm',
   resolutionM: 1,
 };
 
@@ -68,6 +83,11 @@ const GROUNDS: Ground[] = [
       return (await Promise.all(files.map((file) => geoTiff(file, utm)))).filter((tile): tile is Tile => tile !== null);
     },
   },
+  {
+    box: [8.42, 53.39, 10.33, 53.97],
+    source: HH_DGM1,
+    tiles: hamburgTiles,
+  },
 ];
 
 // The terrain with the official ground in it where there is any; `t` itself elsewhere, and
@@ -106,6 +126,7 @@ function fromSquares(t: Terrain, squares: { tile: Tile; source: TerrainSource }[
       for (const { tile, source } of squares) {
         if (east < tile.square[0] || east > tile.square[2] || north < tile.square[1] || north > tile.square[3]) continue;
         covered[i] = 1;
+        // On a border two grounds have the same square, each with data only on its own side.
         const h = tile.at(east, north);
         if (Number.isFinite(h)) {
           heights[i] = h;
@@ -136,7 +157,7 @@ function fromSquares(t: Terrain, squares: { tile: Tile; source: TerrainSource }[
   return { ...t, heights, min, max, source: second ? both(first, second) : first };
 }
 
-// Two grounds in one area: both named and credited.
+// Two grounds in one area (a selection over Hamburg and Lower Saxony): both named and credited.
 function both(a: TerrainSource, b: TerrainSource): TerrainSource {
   return {
     name: `${a.name} and ${b.name}`,
@@ -178,7 +199,9 @@ async function geoTiff(bytes: Uint8Array<ArrayBuffer>, box: Box): Promise<Tile |
       const [tx, ty] = [fx - c, fy - r];
       const h = (rr: number, cc: number) => {
         const v = band[rr * cols + cc];
-        // No data: as the file says (-9999), or no height at all.
+        // No data: as the file says (Lower Saxony: -9999), or no height at all. Hamburg's squares
+        // hold -9999 in the strip past the city's border without the file's saying so (its tag is
+        // the smallest float there is): no ground on Earth is 1000 m below sea level.
         return !Number.isFinite(v) || v === noData || v < -1000 || v > 1e4 ? NaN : v;
       };
       const top = h(r, c) * (1 - tx) + h(r, c + 1) * tx;
@@ -188,7 +211,7 @@ async function geoTiff(bytes: Uint8Array<ArrayBuffer>, box: Box): Promise<Tile |
   };
 }
 
-// The model's grid, ETRS89 / UTM 32N: by its code, or (the state writes none) by its name.
+// The model's grid, ETRS89 / UTM 32N: by its code, or (Lower Saxony writes none) by its name.
 function isUtm32(image: import('geotiff').GeoTIFFImage): boolean {
   const keys = image.getGeoKeys();
   return [25832, 32632, 4647].includes(keys?.ProjectedCSTypeGeoKey) || /UTM.{0,12}32/.test(keys?.GTCitationGeoKey ?? '');
@@ -306,4 +329,33 @@ async function tilesOver(box: Box, signal: AbortSignal): Promise<string[]> {
     if (!had || had.date <= date) newest.set(a.tile_id, { url: a.dgm1, date });
   }
   return [...newest.values()].map(({ url }) => url);
+}
+
+// Hamburg: a square per kilometre of the UTM grid, by name in the archive.
+async function hamburgTiles(_area: Box, box: Box, signal: AbortSignal): Promise<Tile[]> {
+  const zip = await hamburgZip(signal);
+  const names: string[] = [];
+  for (let row = Math.floor(box[1] / 1000); row <= Math.floor(box[3] / 1000); row++) {
+    for (let col = Math.floor(box[0] / 1000); col <= Math.floor(box[2] / 1000); col++) names.push(`dgm1_32_${col}_${row}_1_hh_2022.tif`);
+  }
+  const files = await Promise.all(names.map((name) => zip.file(name)));
+  return (await Promise.all(files.map((file) => (file ? geoTiff(file, box) : null)))).filter((tile): tile is Tile => tile !== null);
+}
+
+// The archive's directory, read once per page (the browser keeps the ranges it got).
+let archive: Promise<RemoteZip> | null = null;
+
+function hamburgZip(signal: AbortSignal): Promise<RemoteZip> {
+  archive ??= RemoteZip.open({ read: (range) => through(range, signal) }).catch((err) => {
+    archive = null;
+    throw err;
+  });
+  return archive;
+}
+
+// A byte range of the archive through the site's pass-through (functions/api/hh-dgm.ts).
+async function through(range: string, signal: AbortSignal): Promise<{ bytes: Uint8Array<ArrayBuffer>; total: number }> {
+  const res = await fetch(`/api/hh-dgm?range=${range}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(TILE_TIMEOUT_MS)]) });
+  if (!res.ok) throw new Error(`the site's pass-through answered ${res.status}`);
+  return { bytes: new Uint8Array(await res.arrayBuffer()), total: Number(/\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1]) };
 }

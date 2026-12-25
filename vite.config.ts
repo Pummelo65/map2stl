@@ -1,7 +1,28 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
+import { hhDgmRange } from './functions/_lib/hh-dgm.ts';
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+
+// The dev server stands in for the site's /api/hh-dgm function (functions/api/hh-dgm.ts): a
+// byte range of Hamburg's terrain archive (src/official-terrain.ts).
+function hhDgm(): Plugin {
+  return {
+    name: 'hh-dgm',
+    configureServer(server) {
+      server.middlewares.use('/api/hh-dgm', async (req, res, next) => {
+        try {
+          const response = await hhDgmRange(new Request(`http://localhost${req.url ?? ''}`), { waitUntil: (work) => void work.catch(() => {}) });
+          res.statusCode = response.status;
+          response.headers.forEach((value, name) => res.setHeader(name, value));
+          res.end(Buffer.from(await response.arrayBuffer()));
+        } catch (err) {
+          next(err);
+        }
+      });
+    },
+  };
+}
 
 // The dev server appends what the app posts to /__dev-log/<name> to debug/<name>.jsonl
 // (src/dev-log.ts): records from real use, to tune the app's estimates.
@@ -33,7 +54,7 @@ export default defineConfig({
   worker: { format: 'es' },
   // The app's version, for bug reports.
   define: { __APP_VERSION__: JSON.stringify(version) },
-  plugins: [devLog()],
+  plugins: [devLog(), hhDgm()],
   build: {
     rolldownOptions: {
       output: {
