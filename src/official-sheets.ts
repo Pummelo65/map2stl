@@ -327,7 +327,12 @@ function unspike(r: Ring): Ring {
       if (++i >= r.length) break;
       continue;
     }
-    r.splice(i + 1, 2);
+    // The corner gone out to, and the one it comes back to: the ring is a cycle, so a spike
+    // can straddle its end (…, b, | a, b, …), and the two are taken out where each lies,
+    // the further one first. (Taken out as a pair from where `i` is, a spike at the end took
+    // nothing out, and the ring never came round.)
+    const n = r.length;
+    for (const k of [(i + 2) % n, (i + 1) % n].sort((p, q) => q - p)) r.splice(k, 1);
     i = 0;
   }
   return r;
