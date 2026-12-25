@@ -295,5 +295,9 @@ saved instead and a new GitHub issue opens with your message: attach the zip and
 - **Busy servers:** the public Overpass servers are often overloaded. The quick version
   always works; for the detailed one, retry later.
 - **Large areas** (above ~10 km²) are slow to download and heavy in 3D.
+- **Lower Saxony's LoD2 sheets** don't cover the whole state yet (Celle has none), and
+  about one building in a hundred isn't a closed solid in the state's data. It's shown as it
+  is, and the print keeps it as it is: the preview counts it among the solids it couldn't
+  unite.
 - **A screen reader can't read the map as such.** **Describe view** puts in words what
   the map's tiles and the fetched data have names for; an unnamed building isn't mentioned.

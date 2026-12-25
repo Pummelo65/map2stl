@@ -2,7 +2,8 @@
 // its buildings as measured 3D models (real roof shapes and heights), a building, or all of
 // them, can take its model instead. They come as 3D Tiles: a tree of tilesets down to tiles
 // of a few dozen buildings each (b3dm or glb: a glTF mesh with each vertex's building
-// number). The tiles over the area are walked down to and read. They carry real coordinates,
+// number); or as map sheets, listed by an ArcGIS layer (official-sheets.ts: Lower Saxony).
+// The tiles over the area are walked down to and read. They carry real coordinates,
 // so they go exactly in place: no fitting (models.ts). Each model goes to the OSM building
 // holding most of it.
 //
@@ -17,6 +18,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { pointInRing, type LngLat } from './geo';
+import { readSheet, sheetsOver } from './official-sheets';
 import type { ModelAsset } from './model-assets';
 import type { OfficialSource } from './official-sources';
 
@@ -87,7 +89,7 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
     return -1;
   };
 
-  const tiles = await contentOver(source.tileset, [w, s, e, n]);
+  const tiles = source.kind === 'sheets' ? (await sheetsOver(source.sheets.index, [w, s, e, n])).map((s) => ({ url: s.url, at: s.at, transform: new Matrix4() })) : await contentOver(source.tileset, [w, s, e, n]);
   // Nearest the middle first: the view fills in from where one looks.
   const mid = [((w + e) / 2) * (Math.PI / 180), ((s + n) / 2) * (Math.PI / 180)];
   tiles.sort((a, b) => far(a.at, mid) - far(b.at, mid));
@@ -124,7 +126,44 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
     flushed = Date.now();
   };
 
+  // A model's triangles on the plane, in place: cut to the selection if it reaches past it,
+  // given to the OSM building under most of it, and put in that building's frame (x east,
+  // y up, z south, meters around its anchor).
+  const keep = (t: Float32Array) => {
+    const points: LngLat[] = [];
+    for (let i = 0; i < t.length; i += 3) points.push([t[i], t[i + 1]]);
+    const outline = convexHull(points);
+    // Wholly inside the selection: its outline is (exact for a rectangle, hexagon or circle;
+    // near enough for a free shape with a dent).
+    if (!outline.every((p) => pointInRing(p, area))) return;
+    const votes = new Map<number, number>();
+    const step = Math.max(1, Math.floor(points.length / VOTES));
+    for (let k = 0; k < points.length; k += step) {
+      const i = buildingAt(points[k]);
+      if (i >= 0) votes.set(i, (votes.get(i) ?? 0) + 1);
+    }
+    const best = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (best === undefined) return;
+    // Into the building's own frame: meters around its anchor (x east, y up, z south).
+    const [ax, ay] = foot[best].at;
+    for (let i = 0; i < t.length; i += 3) {
+      const [east, north, up] = [t[i], t[i + 1], t[i + 2]];
+      t[i] = east - ax;
+      t[i + 1] = up;
+      t[i + 2] = ay - north;
+    }
+    pending.set(best, [...(pending.get(best) ?? []), t]);
+    has.add(best);
+    outlines.push(outline);
+    triangles += t.length / 9;
+  };
+
   const read = async ({ url, transform }: Tile) => {
+    // A sheet (official-sheets.ts): its buildings, each already triangles on the plane.
+    if (source.kind === 'sheets') {
+      for (const t of await readSheet(url, source.sheets.zone, plane.toPlane)) keep(t);
+      return;
+    }
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${source.name} answered ${res.status}`);
     const body = await res.arrayBuffer();
@@ -183,34 +222,7 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
       }
     }
 
-    for (const { t } of models.values()) {
-      const points: LngLat[] = [];
-      for (let i = 0; i < t.length; i += 3) points.push([t[i], t[i + 1]]);
-      const outline = convexHull(points);
-      // Wholly inside the selection: its outline is (exact for a rectangle, hexagon or circle;
-      // near enough for a free shape with a dent).
-      if (!outline.every((p) => pointInRing(p, area))) continue;
-      const votes = new Map<number, number>();
-      const step = Math.max(1, Math.floor(points.length / VOTES));
-      for (let k = 0; k < points.length; k += step) {
-        const i = buildingAt(points[k]);
-        if (i >= 0) votes.set(i, (votes.get(i) ?? 0) + 1);
-      }
-      const best = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
-      if (best === undefined) continue;
-      // Into the building's own frame: meters around its anchor (x east, y up, z south).
-      const [ax, ay] = foot[best].at;
-      for (let i = 0; i < t.length; i += 3) {
-        const [east, north, up] = [t[i], t[i + 1], t[i + 2]];
-        t[i] = east - ax;
-        t[i + 1] = up;
-        t[i + 2] = ay - north;
-      }
-      pending.set(best, [...(pending.get(best) ?? []), t]);
-      has.add(best);
-      outlines.push(outline);
-      triangles += t.length / 9;
-    }
+    for (const { t } of models.values()) keep(t);
   };
 
   // A few tiles at a time; each next tile goes to whichever reader is free. A tile that can't
