@@ -1,12 +1,27 @@
 // Ground elevation from AWS Terrain Tiles (Terrarium PNG: free, no API key, worldwide).
 // Each pixel encodes meters as R*256 + G + B/256 - 32768. Returns a grid of heights
-// covering the selection's bounding box, in Web Mercator pixel steps.
+// covering the selection's bounding box, in Web Mercator pixel steps. Where a state has its
+// own ground, it goes into the same grid (official-terrain.ts).
 
 const TILE_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const TILE_SIZE = 256;
 // Above z14 the tiles are mostly upsampled: more pixels, no more detail.
 const MAX_ZOOM = 14;
 const MAX_TILES = 16;
+
+// Where a terrain's heights are from.
+export interface TerrainSource {
+  name: string;
+  // Its license where it has one that asks for credit.
+  license: string | null;
+  // Said after a download and written into exported files, where the license asks for it.
+  credit: string | null;
+  // About how far apart its heights are measured (meters).
+  resolutionM: number;
+}
+// The tiles are a radar surface model, about 30 m apart: in a town it lies some meters above
+// the street.
+export const TERRAIN_TILES: TerrainSource = { name: 'AWS Terrain Tiles', license: null, credit: null, resolutionM: 30 };
 
 export interface Terrain {
   // Grid size; heights[row * width + col], row 0 at the north edge.
@@ -18,6 +33,7 @@ export interface Terrain {
   min: number;
   max: number;
   zoom: number;
+  source: TerrainSource;
 }
 
 export async function fetchTerrain(
@@ -87,6 +103,7 @@ export async function fetchTerrain(
     min,
     max,
     zoom,
+    source: TERRAIN_TILES,
   };
 }
 

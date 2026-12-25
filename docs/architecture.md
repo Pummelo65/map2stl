@@ -40,7 +40,7 @@ write) for the bug-report function.
 ```
 search / map ──► Selection ──► fetchAreaData ──┬─► quick: vector tiles (1–3 s) ──────┐
  (draw.ts)      (center, size,                 ├─► full: Overpass, in parts (30–90 s) ┤
-                 rotation[, points])           ├─► terrain: Terrarium tiles ──────────┤
+                 rotation[, points])           ├─► terrain: Terrarium tiles (+ DGM1) ─┤
                                                └─► sea depths (areas with sea) ───────┤
                                                                                       ▼
                                               AreaData { osm, terrain, bathymetry, detail }
@@ -59,7 +59,9 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 2. **Fetching** (`area-data.ts`): terrain, the quick tile data and the Overpass query start
    together. The quick version is handed over as soon as it's ready; the function resolves
    with the full one. Overpass is asked in parts sized by the answer predicted from the
-   quick data, and sea depths come from `bathymetry.ts` when the area has sea.
+   quick data, and sea depths come from `bathymetry.ts` when the area has sea. The quick
+   version goes with the tiles' ground; where a state has its own terrain (`official-terrain.ts`),
+   the full one stands on it.
 3. **OsmData** (`osm.ts`): the common format both sources produce: buildings, roads,
    railways, water areas and lines, green areas, trees, structures, surfaces, paved areas.
    Coordinates are `[lng, lat]`; widths and heights in meters.
@@ -87,9 +89,10 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/overpass.ts` | Overpass client: mirrors, retries, per-server timeout, browser cache |
 | `src/osm.ts` | Overpass query, sorting into categories, multipolygons, heights |
 | `src/coast.ts` | Sea polygons rebuilt from coastline lines, or the tiles' ocean where they can't tell |
-| `src/terrain.ts` | Terrarium tiles → elevation grid, sampling |
+| `src/terrain.ts` | Terrarium tiles → elevation grid, sampling; where a terrain's heights are from (`TerrainSource`) |
 | `src/bathymetry.ts` | Sea depths: EMODnet in European seas, NOAA ETOPO 2022 and coastal DEMs elsewhere |
-| `src/arcgis-index.ts` | An ArcGIS feature layer queried by box: the index of the official map sheets |
+| `src/official-terrain.ts` | Official terrain where a state has one (Lower Saxony's DGM1, 1 km GeoTIFFs of laser-scanned ground): read into the tiles' grid, so official buildings stand on the ground; tiles' heights past the state's border, the seam eased |
+| `src/arcgis-index.ts` | An ArcGIS feature layer queried by box: the indexes of the official sheets and terrain tiles |
 | `src/utm.ts` | UTM ↔ longitude/latitude (Krüger's series), for Germany's official data |
 | `src/official-sources.ts` | Where official 3D buildings exist (swissBUILDINGS3D, 3DBAG, PLATEAU, Hamburg, Lower Saxony, Helsinki, Hong Kong): 3D Tiles, or map sheets; free of three.js |
 | `src/official-sheets.ts` | Official buildings published as map sheets (Lower Saxony): the ArcGIS index queried by box, each sheet's zipped MultiPatch shapefile read, its buildings cleaned into closed bodies |

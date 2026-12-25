@@ -120,7 +120,7 @@ view** is the next button on from **Fetch again**.
 | **Green areas** | Parks, gardens, grass, meadows, forests, scrub, cemeteries… |
 | **Sand, rock, glacier** | Beaches, sand, bare rock, scree, shingle, glaciers. |
 | **Trees** | Single mapped trees. |
-| **Terrain** | An elevation grid over the area from worldwide tiles (about 10–30 m underneath). The panel names the source and spacing. |
+| **Terrain** | An elevation grid over the area from worldwide tiles (about 10–30 m underneath). In Lower Saxony the heights are the state's own terrain model (LGLN DGM1, a height every metre), so its official buildings stand on the ground. The panel names the source and spacing. |
 | **Sea floor** | Depths for areas with sea: EMODnet Bathymetry in European seas, NOAA ETOPO 2022 and its coastal models elsewhere. Shown when the Water layer is off. |
 
 How heights are decided:
@@ -288,7 +288,8 @@ saved instead and a new GitHub issue opens with your message: attach the zip and
 - **Gabled and hipped roofs are exact only on rectangular footprints.** On L-shapes and
   other irregular outlines they're approximations.
 - **Courtyard buildings** always get flat roofs.
-- **Terrain detail** is about 10–30 m, even though the grid is finer.
+- **Terrain detail** is about 10–30 m, even though the grid is finer. In Lower Saxony it's the
+  state's 1 m model, taken once per grid cell (about 6 m).
 - **The sea** is built from OSM's coastlines; out at sea, or where the coastline has a gap,
   from the base map's ocean instead, which needs the quick data (selections up to a couple of
   hundred km²). Larger selections with no coastline in them come out as land.
@@ -298,6 +299,7 @@ saved instead and a new GitHub issue opens with your message: attach the zip and
 - **Lower Saxony's LoD2 sheets** don't cover the whole state yet (Celle has none), and
   about one building in a hundred isn't a closed solid in the state's data. It's shown as it
   is, and the print keeps it as it is: the preview counts it among the solids it couldn't
-  unite.
+  unite. The state's terrain ends at its border: beyond it the worldwide tiles' ground takes
+  over (some meters off in a town), joined by a slope a few cells wide.
 - **A screen reader can't read the map as such.** **Describe view** puts in words what
   the map's tiles and the fetched data have names for; an unnamed building isn't mentioned.

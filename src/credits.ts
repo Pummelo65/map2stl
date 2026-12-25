@@ -11,5 +11,7 @@ export function sourceCredits(data: AreaData, models: ModelAsset[], visible: Lay
   const credits = [...new Set(models.flatMap((m) => (m.source.kind !== 'upload' ? [`3D model "${m.source.title}" by ${m.source.author}, ${m.source.license}, ${m.source.url}`] : [])))];
   // So did the sea floor (shown only with water off).
   if (data.bathymetry && !visible.includes('water') && data.osm.waterAreas.some(isSea)) credits.push(data.bathymetry.source.credit);
+  // And the ground, where it isn't the free tiles (a state's own terrain model).
+  if (data.terrain.source.credit) credits.push(data.terrain.source.credit);
   return credits;
 }

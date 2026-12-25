@@ -1143,9 +1143,16 @@ function showData(data: AreaData) {
       : '';
   const [low, high] = [Math.round(t.min), Math.round(t.max)];
   const range = low < 0 ? `from ${-low} m below to ${high} m above sea level` : `${low}–${high} m above sea level`;
-  $('data-terrain').textContent = `Terrain ${range}, ${t.width}×${t.height} grid (AWS Terrain Tiles, ≈${spacing.toFixed(0)} m).${sea}`;
+  // A model finer than the grid: said how fine, and that the grid takes it every so often.
+  const fine = t.source.resolutionM < spacing / 2;
+  const from = fine ? `${t.source.name}, a height every ${t.source.resolutionM} m, taken every ≈${spacing.toFixed(0)} m` : `${t.source.name}, ≈${spacing.toFixed(0)} m`;
+  $('data-terrain').textContent = `Terrain ${range}, ${t.width}×${t.height} grid (${from}).${sea}`;
   // The credit line names the sources actually used, not the defaults.
-  $('data-credit').textContent = ['© OpenStreetMap contributors', 'terrain: AWS Terrain Tiles', deepest < 0 ? `sea floor: ${data.bathymetry!.source.name}` : '']
+  $('data-credit').textContent = [
+    '© OpenStreetMap contributors',
+    `terrain: ${t.source.name}${t.source.license ? ` (${t.source.license})` : ''}`,
+    deepest < 0 ? `sea floor: ${data.bathymetry!.source.name}` : '',
+  ]
     .filter(Boolean)
     .join(' · ');
   // Folded: the two biggest counts, and how many more layers there are.
@@ -1377,7 +1384,7 @@ function bugContext(): Record<string, unknown> {
       detail: areaData.detail,
       status: $('data-status').textContent,
       layers: summarize(areaData).map(({ layer, count, detail }) => ({ layer, count, detail })),
-      terrain: { source: 'AWS Terrain Tiles', min: t!.min, max: t!.max, grid: [t!.width, t!.height], zoom: t!.zoom },
+      terrain: { source: t!.source.name, license: t!.source.license, min: t!.min, max: t!.max, grid: [t!.width, t!.height], zoom: t!.zoom },
       seaFloor: areaData.bathymetry?.source ?? null,
     },
     // How the detailed data came: the parts it was asked in, each one's size, server and time.

@@ -9,6 +9,7 @@ import { buildQuery, isSea, parse, type Area, type OsmData } from './osm';
 import { overpass, TooMuchData, type OverpassElement, type OverpassResponse } from './overpass';
 import { describe, type Selection } from './selection';
 import { withoutBuildingBumps } from './flatten';
+import { officialTerrain } from './official-terrain';
 import { fetchTerrain, lngLatPixel, pixelLngLat, type Terrain } from './terrain';
 import { fetchTileData } from './vector-tiles';
 
@@ -226,6 +227,9 @@ export async function fetchAreaData(
   const report = (change: Partial<FetchProgress>) => onProgress(Object.assign(progress, change));
 
   const terrain = fetchTerrain(bbox, signal, () => {});
+  // Where a state has its own ground, it goes under the detailed model (the quick one goes
+  // with the tiles'): the ground its official buildings stand on.
+  const groundModel = terrain.then((t) => officialTerrain(t, signal));
   // The quick data also tells how dense each part of the area is, to plan the chunks.
   const quick = await fetchTileData(bbox, ring, signal).catch((err) => {
     if (signal.aborted) throw err;
@@ -277,8 +281,8 @@ export async function fetchAreaData(
   // Sea depths, only for areas with sea; without them the sea prints at its usual depth.
   const sea = osm.waterAreas.some(isSea);
   const bathymetry = sea ? await fetchBathymetry(bbox, signal).catch(() => null) : null;
-  // The tiles with big buildings' bumps taken out, then the sea floor in it.
-  const ground = withoutBuildingBumps(await terrain, osm.buildings);
+  // The ground with big buildings' bumps taken out, then the sea floor in it.
+  const ground = withoutBuildingBumps(await groundModel, osm.buildings);
   return { selection, osm, terrain: bathymetry ? withSeaFloor(ground, bathymetry, osm.waterAreas.filter(isSea), bbox) : ground, detail: 'full', bathymetry };
 }
 
