@@ -2,8 +2,9 @@
 // its roofscape (dormers, chimneys, roof structures over a square metre, overhangs), from
 // 2020 aerial images. Published as one zip per area, each holding a file of CityGML per
 // kilometre square of ETRS89/UTM 32, packed Deflate64. www.daten-hamburg.de lets any page
-// read them by byte ranges, so one square is had alone (zip-range.ts), as the terrain is.
-// Which squares an archive holds is in its directory (3.6 MB for the centre's).
+// read them by byte ranges, so one square is had alone (zip-range.ts), as the terrain is:
+// the registry (official-sources.ts) says where every square's file sits in its archive, as
+// an archive's directory is far too big to read for one file.
 //
 // A square is nothing a print can take as it is. Each building is a solid over its body
 // (walls, roof, ground) plus "installations" (the roof structures) that are open where they
@@ -19,10 +20,10 @@
 
 import { loadManifold, type Wasm } from './merge';
 import { bridged, closeShell, narrowest, shellOf, Surface, toSolid, type Face } from './close-solids';
-import { RemoteZip, httpRanges } from './zip-range';
+import { entryRange, httpRanges, localEntry, unpack, type RangeSource } from './zip-range';
 import { lonLatToUtm, utmToLonLat } from './utm';
 import type { LngLat } from './geo';
-import type { RoofSource } from './official-sources';
+import { ROOF_REACH_M, roofSquareCentre, roofSquaresIn, type RoofSource } from './official-sources';
 
 type Pt = [number, number, number];
 type Solid = InstanceType<Wasm['Manifold']>;
@@ -34,32 +35,23 @@ const GAP_M = 1;
 // A piece of a body standing at most this above the body's lowest point stands on the
 // ground like the body does: the terrain carries it.
 const GROUND_M = 0.5;
-// A square's buildings can reach past the square's edge (and a selection past its squares'
-// edges): a building near the line is in either of the two.
-const REACH_M = 100;
 // How long one request to an archive may take.
 const TIMEOUT_MS = 300_000;
 
-// The squares (by name) a selection touches, nearest its middle first: `at` their middles in
-// radians. A square's name is its cell: easting minus 500 km, then the last two digits of
-// its northing in kilometres (6634: east 566 km, north 5,934 km).
+// The squares a selection touches (roofSquaresIn), nearest its middle first: `at` their
+// middles in degrees.
 export function roofSquaresOver(source: RoofSource, ring: LngLat[]): { name: string; at: [number, number] }[] {
-  let [w, s, e, n, cx, cy] = [Infinity, Infinity, -Infinity, -Infinity, 0, 0];
-  ring.forEach(([lng, lat]) => {
+  let [cx, cy] = [0, 0];
+  for (const [lng, lat] of ring) {
     const [x, y] = lonLatToUtm(source.zone, lng, lat);
-    [w, e, s, n] = [Math.min(w, x), Math.max(e, x), Math.min(s, y), Math.max(n, y)];
     [cx, cy] = [cx + x / ring.length, cy + y / ring.length];
-  });
-  const have = new Set(source.archives.flatMap((a) => a.squares.split(' ')));
-  const out: { name: string; at: [number, number] }[] = [];
-  for (let x = Math.floor((w - REACH_M) / 1000); x <= Math.floor((e + REACH_M) / 1000); x++)
-    for (let y = Math.floor((s - REACH_M) / 1000); y <= Math.floor((n + REACH_M) / 1000); y++) {
-      const name = `${x - 500}${String(y % 100).padStart(2, '0')}`;
-      if (!have.has(name)) continue;
-      const [lng, lat] = utmToLonLat(source.zone, x * 1000 + 500, y * 1000 + 500);
-      out.push({ name, at: [lng, lat] });
-    }
-  return out.sort((a, b) => far(a.at, cx, cy, source) - far(b.at, cx, cy, source));
+  }
+  return roofSquaresIn(source, ring)
+    .map((name) => {
+      const [e, n] = roofSquareCentre(source, name);
+      return { name, at: utmToLonLat(source.zone, e, n) };
+    })
+    .sort((a, b) => far(a.at, cx, cy, source) - far(b.at, cx, cy, source));
 }
 
 // How far a square's middle is from a point in UTM metres: the plane's scale.
@@ -75,7 +67,7 @@ export async function readRoofSquare(source: RoofSource, name: string, toPlane: 
   const text = new TextDecoder().decode(bytes);
   // UTM to the plane is one scale and one turn: taken from three points, exact to a
   // millimetre across a square.
-  const [e0, n0] = squareCentre(source, name);
+  const [e0, n0] = roofSquareCentre(source, name);
   const sample = (de: number, dn: number) => toPlane(utmToLonLat(source.zone, e0 + de, n0 + dn));
   const [p0, p1, p2] = [sample(0, 0), sample(100, 0), sample(0, 100)];
   const [a, b, d, e] = [(p1[0] - p0[0]) / 100, (p2[0] - p0[0]) / 100, (p1[1] - p0[1]) / 100, (p2[1] - p0[1]) / 100];
@@ -93,7 +85,7 @@ export async function readRoofSquare(source: RoofSource, name: string, toPlane: 
     const first = FIRST.exec(block);
     if (first) {
       const [x, y] = [east(Number(first[1]), Number(first[2])), north(Number(first[1]), Number(first[2]))];
-      if (x >= box[0] - REACH_M && x <= box[2] + REACH_M && y >= box[1] - REACH_M && y <= box[3] + REACH_M) {
+      if (x >= box[0] - ROOF_REACH_M && x <= box[2] + ROOF_REACH_M && y >= box[1] - ROOF_REACH_M && y <= box[3] + ROOF_REACH_M) {
         wasm ??= await loadManifold();
         const solid = closeBuilding(wasm, building(block, east, north), nozzleM);
         if (solid) out.push(solid);
@@ -223,29 +215,27 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
   }
 }
 
-// The square's file, unpacked.
+// The square's file, unpacked: its header and its data in one range, from where the registry
+// says they sit.
 async function squareBytes(source: RoofSource, name: string): Promise<Uint8Array<ArrayBuffer>> {
-  const archive = source.archives.find((a) => a.squares.split(' ').includes(name));
-  if (!archive) throw new Error(`${name} is in none of the archives`);
-  const zip = await archiveZip(archive.url);
-  const bytes = await zip.file(`${name}/${name}.gml`);
-  if (!bytes) throw new Error(`${name} isn't in the archive`);
-  return bytes;
-}
-
-// Each archive's directory, read once per page.
-const archives = new Map<string, Promise<RemoteZip>>();
-function archiveZip(url: string): Promise<RemoteZip> {
-  let p = archives.get(url);
-  if (!p) {
-    p = RemoteZip.open(httpRanges(url, undefined, TIMEOUT_MS));
-    p.catch(() => archives.delete(url));
-    archives.set(url, p);
+  for (const archive of source.archives) {
+    // (A square: its name, where its file's header starts, how many bytes are packed, and
+    // the zip's way it is packed.)
+    const place = archive.squares.split(' ').find((s) => s.startsWith(`${name}:`));
+    if (!place) continue;
+    const [, at, packed, method] = place.split(':');
+    const from = Number(at);
+    const size = Number(packed);
+    const { bytes } = await archiveRanges(archive.url).read(entryRange(`${name}/${name}.gml`, from, size));
+    return unpack(localEntry(bytes, `${name}/${name}.gml`, size), Number(method));
   }
-  return p;
+  throw new Error(`${name} is in none of the archives`);
 }
 
-// A square's middle in UTM metres.
-function squareCentre(source: RoofSource, name: string): [number, number] {
-  return [(Number(name.slice(0, 2)) + 500) * 1000 + 500, source.row * 100_000 + Number(name.slice(2)) * 1000 + 500];
+// Each archive's ranges, asked of the server once per page.
+const archives = new Map<string, RangeSource>();
+function archiveRanges(url: string): RangeSource {
+  let r = archives.get(url);
+  if (!r) archives.set(url, (r = httpRanges(url, undefined, TIMEOUT_MS)));
+  return r;
 }

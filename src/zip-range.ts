@@ -1,7 +1,7 @@
 // A zip archive on a server, read a byte range at a time: its directory, at the end, says where
 // each file's data starts, so one file is had without the rest. For an archive far too big to
-// fetch whole (Hamburg's terrain is 880 squares in one 1.3 GB zip; its detailed roofs are 82
-// CityGML squares in one 1.5 GB zip) where a range can be had.
+// fetch whole (Hamburg's terrain is 880 squares in one 1.3 GB zip; its detailed roofs are one
+// CityGML file per square in five zips) where a range can be had.
 
 export interface RangeSource {
   // The bytes of `range`, as HTTP's `from-to` (`-n`: the last n bytes), and the archive's length.
@@ -61,7 +61,7 @@ function deflate64(): Promise<Inflate64> {
 
 interface Entry {
   name: string;
-  // 0: stored; 8: deflated.
+  // 0: stored; 8: deflated; 9: Deflate64.
   method: number;
   packed: number;
   size: number;
@@ -71,6 +71,17 @@ interface Entry {
 
 const u16 = (b: Uint8Array, at: number) => b[at] | (b[at + 1] << 8);
 const u32 = (b: Uint8Array, at: number) => (u16(b, at) | (u16(b, at + 2) << 16)) >>> 0;
+
+// A file's local header is 30 bytes, then its name again and an extra field (a few bytes, as
+// a rule): the extra field is given this much room, so that the header and the data come in
+// one range.
+const LOCAL_EXTRA = 4096;
+
+// The range holding a file's local header and its packed data: `header` is where the local
+// header starts, as the archive's directory says (or a table read from it some time before).
+export function entryRange(name: string, header: number, packed: number): string {
+  return `${header}-${header + 30 + name.length + LOCAL_EXTRA + packed}`;
+}
 
 export class RemoteZip {
   private entries = new Map<string, Entry>();
@@ -114,19 +125,36 @@ export class RemoteZip {
   async file(wanted: string, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer> | null> {
     const entry = this.entries.get(wanted) ?? [...this.entries.values()].find((e) => e.name.split('/').pop() === wanted);
     if (!entry) return null;
-    // The file's local header (30 bytes, the name again, and an extra field: a few bytes, as a
+    // Its local header (30 bytes, the name again, and an extra field: a few bytes, as a
     // rule), then its data, in one range.
-    const { bytes } = await this.source.read(`${entry.header}-${entry.header + 30 + entry.name.length + 4096 + entry.packed}`, signal);
-    if (u32(bytes, 0) !== 0x04034b50) throw new Error("a file's data isn't where the archive's directory says");
-    const data = 30 + u16(bytes, 26) + u16(bytes, 28);
-    if (data + entry.packed > bytes.length) throw new Error("a file's header is longer than expected");
-    const packed = bytes.subarray(data, data + entry.packed);
-    if (entry.method === 0) return packed;
-    // 8: deflate; 9: Deflate64.
-    if (entry.method !== 8 && entry.method !== 9) throw new Error(`a file is packed the way number ${entry.method}, which isn't taken`);
-    const stream = entry.method === 8 ? new DecompressionStream('deflate-raw') : new (await deflate64())('deflate64-raw');
-    const unpacked = new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(stream)).arrayBuffer());
-    if (unpacked.length !== entry.size) throw new Error(`a file unpacked to ${unpacked.length} bytes, not ${entry.size}`);
-    return unpacked;
+    const { bytes } = await this.source.read(entryRange(entry.name, entry.header, entry.packed), signal);
+    return unpack(localEntry(bytes, entry.name, entry.packed), entry.method, entry.size);
   }
+}
+
+// A file's data in the bytes read from where its local header starts: 30 bytes, the name
+// again, an extra field; then the packed data. Its name is checked, so a file is known to be
+// the one expected (where its place was taken from the archive's directory some time before).
+// ("The index": the directory, or a table read from it.)
+export function localEntry(bytes: Uint8Array<ArrayBuffer>, name: string, packed: number): Uint8Array<ArrayBuffer> {
+  if (u32(bytes, 0) !== 0x04034b50) throw new Error("the archive changed: a file isn't where its index says");
+  const [n, x] = [u16(bytes, 26), u16(bytes, 28)];
+  if (new TextDecoder().decode(bytes.subarray(30, 30 + n)) !== name) throw new Error("the archive isn't the one its index was read from");
+  const data = 30 + n + x;
+  if (data + packed > bytes.length) throw new Error("a file's data came short");
+  return bytes.subarray(data, data + packed);
+}
+
+// A packed file's bytes, unpacked: stored, deflate, or Deflate64 (zip's ways 0, 8 and 9).
+// `size` is how long the directory says the file is, where it is known: unpacked to another
+// length, the file isn't the one expected.
+export async function unpack(packed: Uint8Array<ArrayBuffer>, method: number, size?: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (method !== 0 && method !== 8 && method !== 9) throw new Error(`a file is packed the way number ${method}, which isn't taken`);
+  let unpacked = packed;
+  if (method !== 0) {
+    const stream = method === 8 ? new DecompressionStream('deflate-raw') : new (await deflate64())('deflate64-raw');
+    unpacked = new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(stream)).arrayBuffer());
+  }
+  if (size !== undefined && unpacked.length !== size) throw new Error(`a file unpacked to ${unpacked.length} bytes, not ${size}`);
+  return unpacked;
 }
