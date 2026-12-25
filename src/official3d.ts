@@ -12,6 +12,10 @@
 // So this runs in a worker (official-worker.ts), a few tiles at a time, nearest the middle
 // first: each tile is turned straight into compact per-building triangles and let go, and
 // the buildings found are handed over in batches, so the view fills in as it goes.
+//
+// Detailed roofs for small areas (official-roofs.ts: Hamburg's LoD3) come through the same
+// way, as squares instead of tiles; loadRoofModels() then looks up every building that got
+// no roof model, for want of a solid one, in a plainer source.
 
 import { Matrix4, Mesh, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -19,6 +23,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { pointInRing, type LngLat } from './geo';
 import { readSheet, sheetsOver } from './official-sheets';
+import { readRoofSquare, roofSquaresOver } from './official-roofs';
 import type { ModelAsset } from './model-assets';
 import type { OfficialSource } from './official-sources';
 
@@ -31,17 +36,47 @@ export interface OfficialJob {
   buildings: [string, Footprint][];
   // The selection: models reaching past it are left out (they'd stick out of the print).
   within: LngLat[];
+  // Detailed roofs only: a structure narrower than this (meters: the nozzle line at the
+  // print's size) is left out; and where a building turns whose roof model couldn't be made
+  // solid.
+  nozzleM?: number;
+  fallback?: OfficialSource;
+}
+
+type Post = (m: OfficialMessage, transfer?: ArrayBuffer[]) => void;
+
+// How the detailed roofs went, for the page to say.
+export interface RoofsOutcome {
+  // Buildings that got no roof model (none there, or none that would close): the fallback
+  // was asked for each of them.
+  gaveWay: number;
+  // Roof structures left out: too thin for the nozzle line, or floating.
+  leftOut: number;
+  // Why the squares couldn't be read at all, if so (every building took the fallback's).
+  error?: string;
 }
 
 export type OfficialMessage =
-  | { type: 'progress'; done: number; total: number; triangles: number }
+  // `unit`: what is counted (tiles, unless said).
+  | { type: 'progress'; done: number; total: number; triangles: number; unit?: 'tiles' | 'buildings' }
   // Buildings found since the last batch. A building can come again (its model spread over
   // two tiles): its triangles are added to what it has. Empty: the building lies under
   // another's model (the two sources split blocks differently), and gives way.
   | { type: 'models'; models: ModelAsset[] }
   // `failed`: tiles that couldn't be read (skipped).
-  | { type: 'done'; triangles: number; failed: number }
+  | { type: 'done'; triangles: number; failed: number; roofs?: RoofsOutcome }
   | { type: 'error'; message: string };
+
+// What a load found: the buildings with a model, and those lying under another's model
+// (which give way: no model of their own is looked for).
+interface Found {
+  found: string[];
+  hidden: string[];
+  triangles: number;
+  failed: number;
+  // Detailed roofs: structures left out.
+  leftOut: number;
+}
 
 // Tiles read at once, and how often found buildings are handed over.
 const PARALLEL = 3;
@@ -51,7 +86,7 @@ const CELL_M = 50;
 // Points of a model sampled to find its building.
 const VOTES = 60;
 
-export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMessage, transfer?: ArrayBuffer[]) => void): Promise<void> {
+export async function loadOfficialModels(job: OfficialJob, post: Post): Promise<Found> {
   const { source, buildings, within } = job;
   // Everything in meters on a plane touching the Earth at the area's middle (east, north,
   // up): across a few kilometers it's off by centimeters, and float32 keeps a millimeter.
@@ -61,7 +96,7 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
       for (const [x, y] of outer) [w, e, s, n] = [Math.min(w, x), Math.max(e, x), Math.min(s, y), Math.max(n, y)];
     }
   }
-  if (!Number.isFinite(w)) return post({ type: 'done', triangles: 0, failed: 0 });
+  if (!Number.isFinite(w)) return { found: [], hidden: [], triangles: 0, failed: 0, leftOut: 0 };
   const plane = tangentPlane([(w + e) / 2, (s + n) / 2]);
   const area = within.map(plane.toPlane);
 
@@ -89,7 +124,13 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
     return -1;
   };
 
-  const tiles = source.kind === 'sheets' ? (await sheetsOver(source.sheets.index, [w, s, e, n])).map((s) => ({ url: s.url, at: s.at, transform: new Matrix4() })) : await contentOver(source.tileset, [w, s, e, n]);
+  const tiles =
+    source.kind === 'sheets'
+      ? (await sheetsOver(source.sheets.index, [w, s, e, n])).map((s) => ({ url: s.url, at: s.at, transform: new Matrix4() }))
+      : source.kind === 'roofs'
+        ? // Squares of the UTM grid by name; their middles in radians, as with tiles.
+          (await roofSquaresOver(source.roofs, within)).map((s) => ({ url: s.name, at: s.at.map((d) => (d * Math.PI) / 180), transform: new Matrix4() }))
+        : await contentOver(source.tileset, [w, s, e, n]);
   // Nearest the middle first: the view fills in from where one looks.
   const mid = [((w + e) / 2) * (Math.PI / 180), ((s + n) / 2) * (Math.PI / 180)];
   tiles.sort((a, b) => far(a.at, mid) - far(b.at, mid));
@@ -102,7 +143,7 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
   const outlines: LngLat[][] = [];
   const has = new Set<number>();
   const hidden = new Set<number>();
-  let [done, triangles, next] = [0, 0, 0];
+  let [done, triangles, next, leftOut] = [0, 0, 0, 0];
   let flushed = Date.now();
 
   const flush = () => {
@@ -129,7 +170,7 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
   // A model's triangles on the plane, in place: cut to the selection if it reaches past it,
   // given to the OSM building under most of it, and put in that building's frame (x east,
   // y up, z south, meters around its anchor).
-  const keep = (t: Float32Array) => {
+  const keep = (t: Float32Array, dropped = 0) => {
     const points: LngLat[] = [];
     for (let i = 0; i < t.length; i += 3) points.push([t[i], t[i + 1]]);
     const outline = convexHull(points);
@@ -156,12 +197,21 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
     has.add(best);
     outlines.push(outline);
     triangles += t.length / 9;
+    // (Detailed roofs: their left-out structures count for the buildings shown.)
+    leftOut += dropped;
   };
 
   const read = async ({ url, transform }: Tile) => {
     // A sheet (official-sheets.ts): its buildings, each already triangles on the plane.
     if (source.kind === 'sheets') {
       for (const t of await readSheet(url, source.sheets.zone, plane.toPlane)) keep(t);
+      return;
+    }
+    // A square of detailed roofs (official-roofs.ts): its buildings, those that closed,
+    // each already triangles on the plane.
+    if (source.kind === 'roofs') {
+      const say = (unit: 'buildings') => (done: number, total: number) => post({ type: 'progress', done, total, triangles, unit });
+      for (const { triangles: t, dropped } of await readRoofSquare(source.roofs, url, plane.toPlane, boxOf(area), job.nozzleM ?? 0, say('buildings'))) keep(t, dropped);
       return;
     }
     const res = await fetch(url);
@@ -244,6 +294,36 @@ export async function loadOfficialModels(job: OfficialJob, post: (m: OfficialMes
   if (failed && failed === done) throw lastError;
   flush();
   post({ type: 'done', triangles, failed });
+  return { found: foot.filter((_, i) => has.has(i)).map((f) => f.key), hidden: foot.filter((_, i) => hidden.has(i) && !has.has(i)).map((f) => f.key), triangles, failed, leftOut };
+}
+
+// Detailed roofs (official-roofs.ts) with a plainer model behind them: the roofs first, then
+// every building that got no roof model is looked up in the job's fallback as if it had been
+// asked for on its own. Said in one 'done'.
+export async function loadRoofModels(job: OfficialJob, post: Post): Promise<void> {
+  const relay: Post = (m, transfer) => {
+    if (m.type !== 'done') post(m, transfer);
+  };
+  let first: Found;
+  let error: string | undefined;
+  try {
+    first = await loadOfficialModels(job, relay);
+  } catch (err) {
+    first = { found: [], hidden: [], triangles: 0, failed: 0, leftOut: 0 };
+    error = (err as Error).message;
+  }
+  const gave = job.buildings.map(([key]) => key).filter((k) => !first.found.includes(k) && !first.hidden.includes(k));
+  let second: Found = { found: [], hidden: [], triangles: 0, failed: 0, leftOut: 0 };
+  if (gave.length && job.fallback) {
+    const buildings = job.buildings.filter(([key]) => gave.includes(key));
+    try {
+      second = await loadOfficialModels({ source: job.fallback, buildings, within: job.within }, relay);
+    } catch (err) {
+      post({ type: 'done', triangles: first.triangles, failed: 0, roofs: { gaveWay: gave.length, leftOut: first.leftOut, error: [error, `${job.fallback.name} couldn't be read: ${(err as Error).message}`].filter(Boolean).join('; ') } });
+      return;
+    }
+  }
+  post({ type: 'done', triangles: first.triangles + second.triangles, failed: second.failed, roofs: { gaveWay: gave.length, leftOut: first.leftOut, error } });
 }
 
 // A model for a building: its triangles in meters around its anchor.

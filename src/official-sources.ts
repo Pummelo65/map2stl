@@ -11,6 +11,19 @@ export interface SheetSource {
   zone: number;
 }
 
+// A city's detailed roofs for small areas (official-roofs.ts): archives each holding a file
+// of CityGML per kilometre square of the UTM grid.
+export interface RoofSource {
+  // The UTM zone, and the 100 km row of northing, the squares are named in (a square's name:
+  // easting minus 500 km, then the last two digits of its northing in kilometres).
+  zone: number;
+  row: number;
+  archives: { url: string; squares: string }[];
+  // Offered up to this side (meters): printed at a usual size, wider, the roofs' details
+  // are under a nozzle line.
+  maxM: number;
+}
+
 interface OfficialSourceBase {
   name: string;
   // [west, south, east, north] it covers.
@@ -23,7 +36,9 @@ interface OfficialSourceBase {
 
 // `tiles`: 3D Tiles, 1.0 (b3dm) or 1.1 (glb), each vertex tagged with its building.
 // `sheets`: map sheets (official-sheets.ts).
-export type OfficialSource = OfficialSourceBase & ({ kind: 'tiles'; tileset: string } | { kind: 'sheets'; sheets: SheetSource });
+// `roofs`: detailed roofs for small areas (official-roofs.ts): a choice beside the plainer
+// source, never the one taken by itself.
+export type OfficialSource = OfficialSourceBase & ({ kind: 'tiles'; tileset: string } | { kind: 'sheets'; sheets: SheetSource } | { kind: 'roofs'; roofs: RoofSource });
 
 export const OFFICIAL_SOURCES: OfficialSource[] = [
   {
@@ -68,6 +83,22 @@ export const OFFICIAL_SOURCES: OfficialSource[] = [
     url: 'https://www.govdata.de/dl-de/by-2-0',
   },
   {
+    // Hamburg's detailed roofs (LoD3.0-HH), the city's own: for small areas, a choice beside
+    // its LoD2 buildings. The centre's archive (area 1 of the five the city publishes).
+    name: "Hamburg's detailed roofs (LoD3)",
+    box: [9.9646, 53.4863, 10.1726, 53.9284],
+    kind: 'roofs',
+    roofs: {
+      zone: 32,
+      row: 59,
+      archives: [{ url: 'https://www.daten-hamburg.de/opendata/3d_stadtmodell_lod3/LoD3-HH_Area1_2023_12_14.zip', squares: '6431 6432 6433 6434 6528 6529 6530 6531 6532 6533 6534 6627 6628 6629 6630 6631 6632 6633 6634 6728 6729 6730 6731 6732 6733 6734 6829 6830 6831 6832 6833 6834 6835 6836 6929 6930 6931 6932 6933 6934 6935 6936 7029 7030 7031 7032 7033 7034 7035 7036 7129 7130 7131 7132 7133 7134 7135 7229 7230 7231 7232 7233 7234 7235 7329 7330 7331 7332 7333 7334 7335 7431 7432 7433 7434 7435 7533 7534 7535 7633 7634 7635' }],
+      maxM: 250,
+    },
+    author: 'Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)',
+    license: 'dl-de/by-2-0, modified',
+    url: 'https://suche.transparenz.hamburg.de/dataset/3d-gebaeudemodell-lod3-0-hh-hamburg17',
+  },
+  {
     // Helsinki's LoD2 city model. The path's id is the city's own: if it republishes, the
     // new one is in its 3D map's config (kartta.hel.fi/3d/configs).
     name: "Helsinki's 3D city model",
@@ -107,10 +138,22 @@ export const OFFICIAL_SOURCES: OfficialSource[] = [
 
 // The source covering any of an area (its outline), if any: the one under its middle first.
 export function officialSourceFor(ring: LngLat[]): OfficialSource | undefined {
+  const plain = OFFICIAL_SOURCES.filter((s) => s.kind !== 'roofs');
+  return over(ring, plain);
+}
+
+// The detailed roofs over an area (its outline), if a city offers them there: the one under
+// its middle first.
+export function roofSourceFor(ring: LngLat[]): Extract<OfficialSource, { kind: 'roofs' }> | undefined {
+  return over(ring, OFFICIAL_SOURCES.filter((s) => s.kind === 'roofs')) as Extract<OfficialSource, { kind: 'roofs' }> | undefined;
+}
+
+// The source among some that covers any of an area: the one under its middle first.
+function over(ring: LngLat[], among: OfficialSource[]): OfficialSource | undefined {
   const xs = ring.map((p) => p[0]);
   const ys = ring.map((p) => p[1]);
   const [w, s, e, n] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   const [cx, cy] = [(w + e) / 2, (s + n) / 2];
-  const overlaps = OFFICIAL_SOURCES.filter(({ box }) => box[0] <= e && box[2] >= w && box[1] <= n && box[3] >= s);
+  const overlaps = among.filter(({ box }) => box[0] <= e && box[2] >= w && box[1] <= n && box[3] >= s);
   return overlaps.find(({ box }) => cx >= box[0] && cx <= box[2] && cy >= box[1] && cy <= box[3]) ?? overlaps[0];
 }

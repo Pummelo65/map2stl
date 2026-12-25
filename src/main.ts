@@ -21,8 +21,9 @@ import { sourceCredits } from './credits';
 import type { ModelJob, ModelResult } from './model-worker';
 import type { ObjectPick, Viewer, ViewScales } from './viewer/viewer';
 import { applyEdits, editKey, type Edits, type GroundKind } from './edits';
-import { officialSourceFor } from './official-sources';
+import { officialSourceFor, roofSourceFor } from './official-sources';
 import type { Footprint, OfficialJob, OfficialMessage } from './official3d';
+import type { OfficialSource } from './official-sources';
 import { forgetModels, storeModels, withTriangles } from './viewer/objects-host';
 import { fits, JOINT, joinFor, outlineMm, piecesOf, proposeGrid, SLIVER, type Grid, type Merge, type PieceSpec, type Pt } from './pieces';
 import type { PrintModel, ThinObjects } from './export';
@@ -1777,10 +1778,12 @@ const officialTried = new WeakMap<AreaData, Set<string>>();
 const triedIn = (data: AreaData) => officialTried.get(data) ?? (officialTried.set(data, new Set()), officialTried.get(data)!);
 // The 3D view rebuilds with the models found at most this often.
 const OFFICIAL_APPLY_MS = 3000;
-function useOfficialModels(keys: string[]) {
+// `chosen`: the detailed roofs for a small area (official-roofs.ts); by itself, the area's
+// plain source.
+function useOfficialModels(keys: string[], chosen?: OfficialSource) {
   const data = areaData;
   const ring = data && describe(data.selection).ring;
-  const source = ring && officialSourceFor(ring);
+  const source = chosen ?? (ring && officialSourceFor(ring));
   // Only on the detailed data: the quick version's buildings are replaced when it comes.
   if (!data || data.detail !== 'full' || !ring || !source) return;
   officialLoad?.stop();
@@ -1798,7 +1801,7 @@ function useOfficialModels(keys: string[]) {
     const k = editKey(b);
     if (wanted.has(k)) footprints.set(k, [...(footprints.get(k) ?? []), { outer: b.outer, holes: b.holes }]);
   }
-  const buttons = [$<HTMLButtonElement>('object-official-one'), $<HTMLButtonElement>('object-official-all'), $<HTMLButtonElement>('official-area-use')];
+  const buttons = [$<HTMLButtonElement>('object-official-one'), $<HTMLButtonElement>('object-official-all'), $<HTMLButtonElement>('official-area-use'), $<HTMLButtonElement>('official-area-roofs')];
   for (const b of buttons) b.disabled = true;
   $(bar).hidden = false;
   $(bar).querySelector('.progress-label')!.textContent = source.name;
@@ -1826,7 +1829,9 @@ function useOfficialModels(keys: string[]) {
   const take = (models: ModelAsset[]) => {
     const [store, join, forget]: [ModelAsset[], [string, string][], string[]] = [[], [], []];
     for (let asset of models) {
-      const key = asset.id.slice(`official/${source.name}/`.length);
+      // `official/<source>/<key>`: the key, whatever source the model came from (a building
+      // without a roof model gets the plainer source's).
+      const key = asset.id.slice(asset.id.indexOf('/', 'official/'.length) + 1);
       const before = given.get(key);
       if (!asset.triangles.length && before) continue;
       asset = { ...asset, id: `${asset.id}#${++officialVersion}` };
@@ -1856,12 +1861,28 @@ function useOfficialModels(keys: string[]) {
     showOfficialArea();
   };
   const credit = `by ${source.author} (the export credits it)`;
-  const summary = () =>
-    one
-      ? found.size
-        ? `This building now uses its ${source.name} model, ${credit}.`
-        : `${source.name} has no model for this building.`
-      : `${found.size.toLocaleString()} of ${keys.length.toLocaleString()} buildings now use their ${source.name} models, ${credit}.`;
+  const prefix = (s: OfficialSource) => `official/${s.name}/`;
+  const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+  // How it went, for the card. Detailed roofs: what shows theirs, what keeps the plainer
+  // model (no detailed one of its closes), what was left out.
+  const summary = (m?: Extract<OfficialMessage, { type: 'done' }>): string => {
+    if (one) return found.size ? `This building now uses its ${source.name} model, ${credit}.` : `${source.name} has no model for this building.`;
+    const total = keys.length.toLocaleString();
+    const tiles = m?.failed ? ` ${m.failed} of its tiles couldn't be read, and their buildings keep OpenStreetMap's.` : '';
+    const showing = (s?: OfficialSource) => (s ? [...found].filter((k) => given.get(k)!.id.startsWith(prefix(s))).length : 0);
+    if (!m?.roofs) return `${found.size.toLocaleString()} of ${total} buildings now use their ${source.name} models, ${credit}.${tiles}`;
+    const plain = job.fallback;
+    const { leftOut, error } = m.roofs;
+    const [mine, simpler] = [showing(source), showing(plain)];
+    const none = keys.length - mine - simpler;
+    if (error) return `${source.name} couldn't be read (${error}). ${plural(simpler, 'building')} of ${total} ${simpler === 1 ? 'uses' : 'use'} ${plain?.name ?? 'the plainer official'} models instead, ${credit}.${tiles}`;
+    return [
+      `${mine.toLocaleString()} of ${total} buildings now show ${source.name}, ${credit}.`,
+      simpler ? `${plural(simpler, 'building')} ${simpler === 1 ? 'uses' : 'use'} the plainer ${plain?.name ?? 'official'} model instead.` : '',
+      none > 0 ? `${plural(none, 'building')} ${none === 1 ? 'has' : 'have'} no official model and ${none === 1 ? 'stays' : 'stay'} OpenStreetMap's.` : '',
+      leftOut ? `${plural(leftOut, 'roof structure')} ${leftOut === 1 ? 'was' : 'were'} left out: narrower than the nozzle line, or floating.` : '',
+    ].filter(Boolean).join(' ') + tiles;
+  };
   const load = {
     stop: () => void finish(`Stopped. ${summary()}`),
     cancel: () => {
@@ -1879,18 +1900,24 @@ function useOfficialModels(keys: string[]) {
     const m = e.data;
     if (m.type === 'progress') {
       const tris = m.triangles ? `${(m.triangles / 1e6).toFixed(1)} million triangles so far` : '';
-      setBar(bar, `${m.done} of ${m.total} tiles`, m.total ? m.done / m.total : null, tris);
+      setBar(bar, `${m.done} of ${m.total} ${m.unit ?? 'tiles'}`, m.total ? m.done / m.total : null, tris);
     } else if (m.type === 'models') {
       take(m.models);
       if (changed && Date.now() - applied > OFFICIAL_APPLY_MS) void apply();
     } else if (m.type === 'done') {
       for (const k of keys) triedIn(data).add(k);
-      const skipped = m.failed ? ` ${m.failed} of its tiles couldn't be read, and their buildings keep OpenStreetMap's.` : '';
-      finish(summary() + skipped);
+      finish(summary(m));
     } else finish(`Couldn't read ${source.name}: ${m.message}`);
   };
   worker.onerror = (e) => finish(`Couldn't read ${source.name}: ${e.message || 'the reader stopped'}`);
   const job: OfficialJob = { source, buildings: [...footprints], within: ring };
+  if (source.kind === 'roofs') {
+    // The nozzle line in metres at the print's size, and the plainer model behind the roofs.
+    const info = describe(data.selection);
+    const [sizeMm, nozzleMm] = [Number($<HTMLInputElement>('print-size').value) || 150, Number($<HTMLInputElement>('print-nozzle').value) || 0.4];
+    job.nozzleM = (nozzleMm * Math.max(info.widthM, info.heightM)) / sizeMm;
+    job.fallback = officialSourceFor(ring);
+  }
   worker.postMessage(job);
 }
 
@@ -1907,15 +1934,16 @@ function officialPending(data: AreaData): string[] {
   const tried = triedIn(data);
   return [...new Set(data.osm.buildings.map(editKey))].filter((k) => !edits.get(k)?.deleted && !edits.get(k)?.model && !tried.has(k));
 }
-// The undo: every building back to OpenStreetMap's, the models from this source dropped.
+// The undo: every building back to OpenStreetMap's, the models from this area's sources
+// dropped (the plainer one's and the detailed roofs').
 $('official-area-remove').addEventListener('click', () => {
-  const source = areaData && officialSourceFor(describe(areaData.selection).ring);
-  if (!areaData || !source) return;
-  const prefix = `official/${source.name}/`;
+  const ring = areaData && describe(areaData.selection).ring;
+  const prefixes = ring ? [officialSourceFor(ring), roofSourceFor(ring)].filter((s): s is OfficialSource => !!s).map((s) => `official/${s.name}/`) : [];
+  if (!areaData || !prefixes.length) return;
   let removed = 0;
   const dropped: string[] = [];
   for (const [k, e] of [...edits]) {
-    if (!e.model?.asset.startsWith(prefix)) continue;
+    if (!e.model || !prefixes.some((p) => e.model!.asset.startsWith(p))) continue;
     dropped.push(e.model.asset);
     const { model: _, ...rest } = e;
     if (Object.keys(rest).length) edits.set(k, rest);
@@ -1931,6 +1959,14 @@ $('official-area-remove').addEventListener('click', () => {
 });
 $('object-official-all').addEventListener('click', useOfficialEverywhere);
 $('official-area-use').addEventListener('click', useOfficialEverywhere);
+// The detailed roofs for a small area (official-roofs.ts): a choice beside the plainer models.
+$('official-area-roofs').addEventListener('click', () => {
+  if (!areaData) return;
+  const roofs = roofSourceFor(describe(areaData.selection).ring);
+  const keys = officialPending(areaData);
+  if (!roofs || !keys.length) return;
+  useOfficialModels(keys, roofs);
+});
 $('official-area-stop').addEventListener('click', () => officialLoad?.stop());
 
 // After a model change: rebuild, and show the selected building's card again.
@@ -2351,16 +2387,24 @@ function showExport() {
 }
 
 // The detailed-buildings card: in the 3D view, once the detailed data is in, where an
-// official source covers some of the area.
+// official source covers some of the area. Where the area is small enough for detailed
+// roofs, they are a second choice.
 function showOfficialArea() {
-  const source = viewer && areaData?.detail === 'full' ? officialSourceFor(describe(areaData.selection).ring) : undefined;
+  const info = areaData?.detail === 'full' ? describe(areaData.selection) : undefined;
+  const source = viewer && info ? officialSourceFor(info.ring) : undefined;
   if (!source) {
     $('official-area').hidden = true;
     return officialLoad?.stop();
   }
+  const roofs = viewer && info ? roofSourceFor(info.ring) : undefined;
+  const small = !!info && Math.max(info.widthM, info.heightM) <= (roofs?.roofs.maxM ?? 0);
   $('official-area-source').textContent = source.name;
   $('official-area-author').textContent = source.author;
   $('official-area-use').textContent = `Use detailed buildings from ${source.name}`;
+  if (roofs) {
+    $('official-area-roofs-source').textContent = roofs.name;
+    $('official-area-roofs').textContent = `Use ${roofs.name} for this area`;
+  }
   // Not in the export preview: models are chosen before, in the 3D view.
   if (printPreview) return void ($('official-area').hidden = true);
   // While loading, the card stays as it is (its buttons wait).
@@ -2368,10 +2412,12 @@ function showOfficialArea() {
   // Buildings left to look for: Use. All looked for and some found: Remove (the undo). All
   // looked for and none found: nothing to offer.
   const pending = officialPending(areaData!).length;
-  const prefix = `official/${source.name}/`;
-  const using = [...edits.values()].some((e) => e.model?.asset.startsWith(prefix));
+  const prefixes = [source, roofs].filter((s): s is OfficialSource => !!s).map((s) => `official/${s.name}/`);
+  const using = [...edits.values()].some((e) => e.model && prefixes.some((p) => e.model!.asset.startsWith(p)));
   $('official-area').hidden = !pending && !using;
   $('official-area-use').hidden = !pending;
+  $('official-area-roofs-hint').hidden = !roofs || !small;
+  $('official-area-roofs').hidden = !roofs || !small || !pending;
   $('official-area-remove').hidden = !using;
   $('official-area-remove').classList.toggle('primary', !pending);
   $('official-area-remove').classList.toggle('secondary', !!pending);
