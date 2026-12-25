@@ -93,12 +93,16 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/terrain.ts` | Terrarium tiles → elevation grid, sampling; where a terrain's heights are from (`TerrainSource`) |
 | `src/bathymetry.ts` | Sea depths: EMODnet in European seas, NOAA ETOPO 2022 and coastal DEMs elsewhere |
 | `src/official-terrain.ts` | Official terrain where a state or city has one (Lower Saxony's DGM1, squares listed by an ArcGIS index; Hamburg's DGM1, squares in one zip read by ranges): read into the tiles' grid, so official buildings stand on the ground; tiles' heights past the border, the seam eased |
-| `src/zip-range.ts` | A zip archive on a server, read a byte range at a time: its directory, then one file (Hamburg's terrain squares) |
+| `src/zip-range.ts` | A zip archive on a server, read a byte range at a time: its directory, then one file (Hamburg's terrain squares); or a file whose place is known from before, in one range (Hamburg's detailed roofs). Deflate64 by zlib-streams' WebAssembly, as browsers can't read it |
 | `src/arcgis-index.ts` | An ArcGIS feature layer queried by box: the indexes of the official sheets and terrain tiles |
 | `src/utm.ts` | UTM ↔ longitude/latitude (Krüger's series), for Germany's official data |
-| `src/official-sources.ts` | Where official 3D buildings exist (swissBUILDINGS3D, 3DBAG, PLATEAU, Hamburg, Lower Saxony, Helsinki, Hong Kong): 3D Tiles, or map sheets; free of three.js |
+| `src/official-sources.ts` | Where official 3D buildings exist (swissBUILDINGS3D, 3DBAG, PLATEAU, Hamburg, Lower Saxony, Helsinki, Hong Kong): 3D Tiles, map sheets or detailed roofs; with the place of each of Hamburg's roof squares in its archive; which squares lie over an area; free of three.js |
 | `src/official-sheets.ts` | Official buildings published as map sheets (Lower Saxony): the ArcGIS index queried by box, each sheet's zipped MultiPatch shapefile read, its buildings cleaned into closed bodies |
-| `src/official3d.ts` | Reads official 3D buildings (3D Tiles: 1.0 b3dm and 1.1 glb, Draco, meshopt; or sheets, see `official-sheets.ts`) and matches them to OSM buildings |
+| `src/official-roofs.ts` | Hamburg's detailed roofs (LoD3.0-HH): the CityGML of a kilometre square read in one range, its buildings made solids piece by piece with `close-solids.ts` (structures too thin for the nozzle or floating left out, near ones joined); for areas up to 250 m |
+| `src/close-solids.ts` | Open polygons (a model's faces) made closed solids: points welded, rims capped, faces triangulated, the narrowest measure of a piece, its distance to another, and a bridge between the two (manifold-3d) |
+| `src/zlib-streams.d.ts` | Type declarations for zlib-streams, which ships without any |
+| `src/official3d.ts` | Reads official 3D buildings (3D Tiles: 1.0 b3dm and 1.1 glb, Draco, meshopt; or sheets, see `official-sheets.ts`; or detailed roofs, see `official-roofs.ts`, with the plainer model behind each building that fails) and matches them to OSM buildings |
+| `src/official-worker.ts` | Reads the official models off the main thread, reporting progress |
 | `src/commons.ts` | Openly licensed 3D models on Wikimedia Commons (Wikidata model, depicts, name) |
 | `src/sketchfab.ts` | Downloadable 3D models on Sketchfab: search, and download with the user's token |
 | `src/model-assets.ts` | The 3D models standing in for buildings: what each is and where it came from |

@@ -45,7 +45,9 @@ turn a square into a park, or swap a landmark for a real 3D model.
 ### 3. The real buildings, where cities publish them
 
 Where a city publishes its official 3D buildings, one click swaps OpenStreetMap's blocks for
-the real thing: every roof, dormer and spire. See Zurich below.
+the real thing: every roof, dormer and spire. See Zurich below. Hamburg goes further: for an
+area up to 250 m, the 3D view also offers the city's detailed roofs (LoD3), dormers, chimneys
+and roof shapes included, made solid for printing.
 
 ![Zurich's old town in the 3D view with OpenStreetMap's buildings: flat-roofed blocks, the Grossmünster's towers among them](docs/screenshots/official-without.png)
 ![The same view with swisstopo's official 3D buildings: gabled and hipped roofs, dormers, the Grossmünster's spires](docs/screenshots/official-with.png)
@@ -72,7 +74,7 @@ for your printer? Split it into pieces that fit your bed and snap back together.
 | Map, buildings, roads, water, parks | [OpenStreetMap](https://www.openstreetmap.org) via [Overpass](https://overpass-api.de); base map by [OpenFreeMap](https://openfreemap.org), search by [Photon](https://photon.komoot.io) | [ODbL](https://www.openstreetmap.org/copyright) |
 | Terrain | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/); in Lower Saxony the state's [DGM1](https://ni-lgln-opengeodata.hub.arcgis.com/pages/digitales-gel-ndemodell-dgm1) by LGLN and in Hamburg the city's [DGM1](https://suche.transparenz.hamburg.de/dataset/gelaendemodelle-hamburg-dgm) by LGV, the ground their building models stand on | see the registry; CC BY 4.0; Datenlizenz Deutschland – Namensnennung 2.0 |
 | Sea floor | [EMODnet](https://emodnet.ec.europa.eu/en/bathymetry) in Europe, [NOAA ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) elsewhere | CC BY 4.0, public domain |
-| Official 3D buildings | [swissBUILDINGS3D](https://www.swisstopo.admin.ch/en/landscape-model-swissbuildings3d-3-0-beta), [3DBAG](https://3dbag.nl), [PLATEAU](https://www.mlit.go.jp/plateau/), [Hamburg](https://www.hamburg.de/bsw/landesbetrieb-geoinformation-und-vermessung/), [Lower Saxony](https://ni-lgln-opengeodata.hub.arcgis.com/pages/3d-geb-udemodell-lod2), [Helsinki](https://kartta.hel.fi/3d/), [Hong Kong](https://portal.csdi.gov.hk/csdi-webpage/apidoc/3d-spatial-data-api) | open data, each its own license (CC BY 4.0 and similar) |
+| Official 3D buildings | [swissBUILDINGS3D](https://www.swisstopo.admin.ch/en/landscape-model-swissbuildings3d-3-0-beta), [3DBAG](https://3dbag.nl), [PLATEAU](https://www.mlit.go.jp/plateau/), [Hamburg](https://www.hamburg.de/bsw/landesbetrieb-geoinformation-und-vermessung/) with its [detailed roofs (LoD3)](https://suche.transparenz.hamburg.de/dataset/3d-gebaeudemodell-lod3-0-hh-hamburg17), [Lower Saxony](https://ni-lgln-opengeodata.hub.arcgis.com/pages/3d-geb-udemodell-lod2), [Helsinki](https://kartta.hel.fi/3d/), [Hong Kong](https://portal.csdi.gov.hk/csdi-webpage/apidoc/3d-spatial-data-api) | open data, each its own license (CC BY 4.0 and similar) |
 | Landmark models | [Wikimedia Commons](https://commons.wikimedia.org), [Sketchfab](https://sketchfab.com) (free API token) | per model, shown with each |
 
 ## Found a bug?

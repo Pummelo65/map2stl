@@ -171,6 +171,11 @@ What you see:
 - **Official 3D buildings** (Switzerland's swissBUILDINGS3D, the Netherlands' 3DBAG,
   Japan's PLATEAU, Hamburg, Lower Saxony, Helsinki, Hong Kong): select a building and use its official model, or use them for every
   building in the area at once.
+- **Hamburg's detailed roofs (LoD3)** are a second choice there, for an area up to 250 m:
+  **Use Hamburg's detailed roofs (LoD3) for this area** swaps in the city's model with its
+  dormers, chimneys and roof shapes. A roof structure too thin for the nozzle, or floating
+  above the roof, is left out; a building whose model can't be made solid keeps the plainer
+  official one. The status line says how many.
 - **Everything is cut at the tile edge.** Buildings crossing it get a flat face and a flat
   roof there.
 
@@ -220,7 +225,8 @@ original back. The export credits the model's author.
 
 In Switzerland, the Netherlands, Japan's cities, Hamburg, Lower Saxony, Helsinki and Hong Kong, **Use the
 official 3D model** swaps the building for its measured model; **Use official models for every building in the area** does it
-for all of them at once.
+for all of them at once. In Hamburg, an area up to 250 m also gets the city's detailed roofs
+(LoD3) as a second choice (see section 4).
 
 ## 6. Exporting
 
@@ -294,12 +300,20 @@ saved instead and a new GitHub issue opens with your message: attach the zip and
   from the base map's ocean instead, which needs the quick data (selections up to a couple of
   hundred km²). Larger selections with no coastline in them come out as land.
 - **Busy servers:** the public Overpass servers are often overloaded. The quick version
-  always works; for the detailed one, retry later.
+  always works; for the detailed one, retry later. Hamburg's archive server turns away
+  bursts of small requests: when its detailed roofs "couldn't be read", wait a minute and
+  try again.
 - **Large areas** (above ~10 km²) are slow to download and heavy in 3D.
 - **Lower Saxony's LoD2 sheets** don't cover the whole state yet (Celle has none), and
   about one building in a hundred isn't a closed solid in the state's data. It's shown as it
   is, and the print keeps it as it is: the preview counts it among the solids it couldn't
   unite.
+- **Hamburg's detailed roofs (LoD3)** are published for 790 kilometre squares in five of
+  the city's areas, not all of Hamburg: the choice appears only where a square is within
+  reach of the area. The city's model is a roofscape, not a print. About two buildings in
+  three can be made solid; the rest keep the plainer LoD2 model. Many roof structures are
+  thinner than the nozzle line at 150 mm (many are sheets 10 to 35 cm thick) or float above
+  the roof, and are left out: the status line counts them.
 - **The official terrain** (Lower Saxony, Hamburg) ends at the border: beyond it the
   worldwide tiles' ground takes over (some meters off in a town), joined by a slope a few
   cells wide. Hamburg's reaches the page through the site's own server function; where that
