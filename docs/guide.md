@@ -14,6 +14,10 @@ Everything map2stl does today, step by step. For a quick tour, see the
 - **2D / 3D button:** toggles between a flat and a tilted view.
 - The address bar keeps the position (`#zoom/lat/lng/bearing/pitch`), so a link opens the
   same view.
+- **Keyboard:** Tab reaches the map; its arrow keys move it and **+ / −** zoom.
+  **Describe view** (bottom right) says what the map shows, for a screen reader: how far it
+  is zoomed in, which way it faces, and the named places, streets, water and landmarks in
+  sight. The same is said after each zoom button and after a search's flight.
 
 ### Search
 
@@ -26,6 +30,12 @@ it: the map flies there at the right scale (a landmark with a kilometer or two a
 and a pin stays on the place. **Select area** next to a street, address or landmark also
 draws a rectangle around it, with some ground around, ready to fetch. Shops, bus stops
 and the like are left out.
+
+With a screen reader, the search box is a combo box: how many suggestions there are is
+said as they appear, **↑ / ↓** goes through them and reads each, and **Enter** flies to
+the one under them and says where it went. After a street, an address or a landmark, the
+button under the search box, **Draw the area around …**, selects the area around it (the
+next Tab stop); the focus then moves on to **Fetch 3D data**.
 
 ## 2. Selecting the area
 
@@ -45,6 +55,19 @@ Pick a tool under **Select an area**, then:
   inside to print.
 - **Esc** cancels drawing.
 
+### With the keyboard
+
+- **Enter** (or Space) on **Rectangle**, **Hexagon** or **Circle** draws the shape at once
+  around the center of the view: a fifth of the view each way, from 100 m to 3 km across,
+  aligned with the view as a drag would be. A mouse click still arms the tool for a drag.
+- Under **Selection**, **Width**, **Height** (or **Radius**) and **Rotation** are number
+  fields: type a value or step with the arrow keys; the shape follows at once.
+- **Move to the center of the view** puts the shape wherever you panned the map to.
+- **Free** by keyboard: Enter on it gives the map the focus (a crosshair marks the
+  center). Move the map with the arrow keys, press **Enter** to add a point at the
+  center, **Shift+Enter** to close the shape, **Backspace** to take the last point back,
+  **Esc** to cancel. Each point is counted aloud.
+
 ### Editing the shape
 
 | Handle | What it does |
@@ -56,9 +79,9 @@ Pick a tool under **Select an area**, then:
 Click on the map outside the shape to clear it. The selection is saved in the browser and
 comes back after a reload.
 
-The **Selection** panel shows the shape's size, area, radius (hexagon and circle), rotation
-and center, and warns above 10 km²: large areas download slowly, and small details
-disappear at print scale.
+The **Selection** panel has the shape's width and height (or radius, for a hexagon or a
+circle) and its rotation as fields to set, shows its area and center, and warns above
+10 km²: large areas download slowly, and small details disappear at print scale.
 
 ## 3. Fetching the 3D data
 
@@ -81,7 +104,8 @@ The progress bar shows an **estimate of the time left**. It starts from timed do
 servers are often busy, so expect ±10 s. If a server is busy or silent for 100 s, the next
 mirror is tried, and the estimate starts over from that try. If every server fails, the
 quick version stays and the panel tells you to fetch again later. Answers are cached in the browser for a week, so fetching the same area
-again is instant.
+again is instant. When the detailed data is in, a screen reader says what came: **Open 3D
+view** is the next button on from **Fetch again**.
 
 ### What's in the data
 
@@ -110,6 +134,11 @@ How heights are decided:
 - The sea is rebuilt from the coastline: OpenStreetMap stores coasts as lines with the water
   on their right, not as areas.
 
+**What's in the model**, at the end of the data card, describes the model in words: the
+shape and its size, whether the quick or the detailed data is in, each layer with its
+count, the terrain's source and heights, and the edits made. The same text goes into a
+3MF, a GLB or glTF file, and a text file in a zip of STL pieces.
+
 ## 4. The 3D view
 
 Press **Open 3D view**. Three.js loads the first time, which takes a moment.
@@ -121,7 +150,8 @@ Press **Open 3D view**. Three.js loads the first time, which takes a moment.
   multiplier** (×0.5–3) everything standing on it: buildings, bridges, towers, trees and
   forests. Both show the change while you drag, and rebuild the scene when you let go.
 - The layer **checkboxes** work in 3D too.
-- **Back to map** returns to the map.
+- **Back to map** returns to the map. When the view opens, the focus moves to it, and a
+  screen reader hears what's in the model.
 
 What you see:
 
@@ -147,7 +177,9 @@ What you see:
 ## 5. Editing objects
 
 In the 3D view, **click a building, tree, bridge or structure** (pier, wall, tower, mast…),
-or a street, railway, river or area on the ground, to select it. It turns orange, and the panel shows its name, height (and whether it's
+or a street, railway, river or area on the ground, to select it. Or pick it by name:
+**Edit an object**, at the bottom of the panel, lists every named street, building, park,
+bridge… of the area (type in its box to narrow the list). It turns orange, and the panel shows its name, height (and whether it's
 tagged, from floors or estimated), roof and number of parts. Click empty space or press
 **Esc** to deselect.
 
@@ -263,3 +295,5 @@ saved instead and a new GitHub issue opens with your message: attach the zip and
 - **Busy servers:** the public Overpass servers are often overloaded. The quick version
   always works; for the detailed one, retry later.
 - **Large areas** (above ~10 km²) are slow to download and heavy in 3D.
+- **A screen reader can't read the map as such.** **Describe view** puts in words what
+  the map's tiles and the fetched data have names for; an unnamed building isn't mentioned.

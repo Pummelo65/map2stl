@@ -12,9 +12,11 @@ export function toSTL(model: PrintModel): Blob {
   return new Blob([stlBytes(model)], { type: 'model/stl' });
 }
 
-// Each piece's STL, named by its row and column, in one zip.
-export function toSTLPieces(pieces: { name: string; model: PrintModel }[]): Blob {
-  const files = Object.fromEntries(pieces.map(({ name, model }) => [`${name}.stl`, new Uint8Array(stlBytes(model))]));
+// Each piece's STL, named by its row and column, in one zip. With a description, it's a text
+// file beside them: a binary STL has room for one line only (its header).
+export function toSTLPieces(pieces: { name: string; model: PrintModel }[], description = '', title = 'model'): Blob {
+  const files: Record<string, Uint8Array> = Object.fromEntries(pieces.map(({ name, model }) => [`${name}.stl`, new Uint8Array(stlBytes(model))]));
+  if (description) files[`${title}.txt`] = strToU8(description);
   return new Blob([zipSync(files) as BlobPart], { type: 'application/zip' });
 }
 
@@ -46,12 +48,13 @@ function stlBytes(model: PrintModel): ArrayBuffer {
 }
 
 // `credits`: for 3D models used in place of buildings (their licenses ask for it).
-export function to3MF(model: PrintModel, title: string, credits: string[] = []): Blob {
-  return to3MFPieces([{ name: title, model, offset: [0, 0] }], title, credits);
+// `description`: what the model holds (main.ts: modelInWords), for whoever opens the file.
+export function to3MF(model: PrintModel, title: string, credits: string[] = [], description = ''): Blob {
+  return to3MFPieces([{ name: title, model, offset: [0, 0] }], title, credits, description);
 }
 
 // One object per piece, each made of its colored parts, laid out `offset` apart (mm).
-export function to3MFPieces(pieces: { name: string; model: PrintModel; offset: [number, number] }[], title: string, credits: string[] = []): Blob {
+export function to3MFPieces(pieces: { name: string; model: PrintModel; offset: [number, number] }[], title: string, credits: string[] = [], description = ''): Blob {
   const objects: string[] = [];
   const build: string[] = [];
   const settings: string[] = [];
@@ -100,6 +103,7 @@ export function to3MFPieces(pieces: { name: string; model: PrintModel; offset: [
     `<metadata name="Title">${xml(title)}</metadata>` +
     `<metadata name="Copyright">${xml(['© OpenStreetMap contributors (ODbL)', ...credits].join('; '))}</metadata>` +
     (credits.length ? `<metadata name="LicenseTerms">${xml(credits.join('; '))}</metadata>` : '') +
+    (description ? `<metadata name="Description">${xml(description)}</metadata>` : '') +
     `<metadata name="Application">map2stl</metadata>` +
     `<resources><basematerials id="1">${bases.join('')}</basematerials>${objects.join('')}</resources>` +
     `<build>${build.join('')}</build></model>`;

@@ -13,11 +13,18 @@ const PITCH_3D = 60;
 // distance (near the horizon, or sky) can't be held: drag turns and tilts by distance instead.
 const MAX_GRAB_REACH = 2;
 
-export function setupNavigation(map: Map) {
+// The view in words (sight.ts): a zoom button's move ends with the view described, and the
+// Describe view button asks for it.
+export interface Sight {
+  expect: () => void;
+  describe: () => string;
+}
+
+export function setupNavigation(map: Map, sight: Sight) {
   map.dragRotate.disable();
   map.setMaxPitch(MAX_PITCH);
   setupOrbit(map);
-  map.addControl({ onAdd: () => buildControl(map), onRemove: () => {} }, 'bottom-right');
+  map.addControl({ onAdd: () => buildControl(map, sight), onRemove: () => {} }, 'bottom-right');
 }
 
 // Right-drag or Ctrl+drag: horizontal movement turns, vertical tilts, and the map slides so the
@@ -97,23 +104,30 @@ function holdUnderCursor(map: Map, point: LngLat, at: { x: number; y: number }) 
   map.jumpTo({ center: new MercatorCoordinate(c.x + want.x - got.x, c.y + want.y - got.y).toLngLat() });
 }
 
-function buildControl(map: Map): HTMLElement {
+function buildControl(map: Map, sight: Sight): HTMLElement {
   const root = document.createElement('div');
   root.className = 'maplibregl-ctrl nav-control';
+  // Each button's name for a screen reader: a "+" or an instruction to drag says neither what
+  // it is nor what a key does with it.
   root.innerHTML = `
-    <button class="zoom-in" title="Zoom in">+</button>
-    <button class="zoom-out" title="Zoom out">−</button>
-    <button class="compass" title="Drag to rotate, click to face north">
+    <button class="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+    <button class="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+    <button class="compass" title="Drag to rotate, click to face north" aria-label="Face north">
       <svg viewBox="0 0 24 24"><path class="north" d="M12 3 15.5 12h-7Z"/><path class="south" d="M12 21 8.5 12h7Z"/></svg>
     </button>
-    <button class="view3d" title="Toggle 3D view">3D</button>`;
+    <button class="view3d" title="Toggle 3D view">3D</button>
+    <button class="describe" title="Says what the map shows, for screen readers">Describe view</button>`;
   const q = <T extends HTMLElement>(sel: string) => root.querySelector(sel) as T;
+  // A turn or a tilt eased over a moment, unless less motion is asked for.
+  const duration = (ms: number) => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms);
 
-  q('.zoom-in').addEventListener('click', () => map.zoomIn());
-  q('.zoom-out').addEventListener('click', () => map.zoomOut());
+  // Each zoom ends with the view in words.
+  q('.zoom-in').addEventListener('click', () => (sight.expect(), map.zoomIn()));
+  q('.zoom-out').addEventListener('click', () => (sight.expect(), map.zoomOut()));
+  q('.describe').addEventListener('click', () => sight.describe());
 
   const view3d = q<HTMLButtonElement>('.view3d');
-  view3d.addEventListener('click', () => map.easeTo({ pitch: map.getPitch() > 10 ? 0 : PITCH_3D, duration: 800 }));
+  view3d.addEventListener('click', () => map.easeTo({ pitch: map.getPitch() > 10 ? 0 : PITCH_3D, duration: duration(800) }));
 
   // Drag the compass needle around: north follows the pointer.
   const compass = q<HTMLButtonElement>('.compass');
@@ -135,13 +149,17 @@ function buildControl(map: Map): HTMLElement {
     if (moved) map.setBearing(start.bearing - (angleOf(e) - start.angle));
   });
   compass.addEventListener('pointerup', () => {
-    if (start && !moved) map.easeTo({ bearing: 0, duration: 600 });
+    if (start && !moved) map.easeTo({ bearing: 0, duration: duration(600) });
     start = null;
   });
 
   const update = () => {
     needle.style.transform = `rotate(${-map.getBearing()}deg)`;
-    view3d.textContent = map.getPitch() > 10 ? '2D' : '3D';
+    // The button says what pressing it switches to (a pressed state would say the opposite
+    // of its own text).
+    const tilted = map.getPitch() > 10;
+    view3d.textContent = tilted ? '2D' : '3D';
+    view3d.setAttribute('aria-label', tilted ? 'Switch to 2D view' : 'Switch to 3D view');
   };
   map.on('rotate', update);
   map.on('pitch', update);

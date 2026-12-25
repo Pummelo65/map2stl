@@ -15,6 +15,8 @@
   </head>
   <body>
     <div id="map"></div>
+    <!-- For a screen reader at the map's canvas (main.ts ties it in): what its keys do. -->
+    <p id="map-keys" class="sr-only">The map takes the arrow keys, which move it, and plus and minus, which zoom it. The Describe view button says what it shows.</p>
     <footer id="footer">
       <span>map2stl</span>
       <span>Made by <a href="https://albertomorselli.pages.dev" target="_blank" rel="noopener">Alberto Morselli</a></span>
@@ -36,35 +38,39 @@
         <p>Any place on Earth, ready to 3D print.</p>
       </header>
 
+      <!-- A combobox (search.ts): the box keeps the focus, the arrows move through the list
+           for a screen reader (aria-activedescendant), Enter goes to the option under them. -->
       <form id="search" class="map-only" role="search" autocomplete="off">
-        <input id="search-input" type="search" placeholder="Place, address or landmark…" aria-label="Search a place, address or landmark" />
+        <input id="search-input" type="search" placeholder="Place, address or landmark…" aria-label="Search a place, address or landmark" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" aria-describedby="search-hint" />
         <button type="submit" aria-label="Search">
           <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
         </button>
-        <ul id="search-results" hidden></ul>
+        <ul id="search-results" role="listbox" aria-label="Suggestions" hidden></ul>
+        <span id="search-hint" class="sr-only">Suggestions appear as you type: press the down and up arrows to go through them, Enter to go to the one you are on.</span>
+        <button id="select-around" type="button" class="secondary" hidden></button>
       </form>
 
       <section class="map-only">
         <h2>Select an area</h2>
-        <div class="tools">
-          <button data-tool="rectangle" title="Rectangle">
+        <div class="tools" role="group" aria-label="Shape">
+          <button data-tool="rectangle" title="Rectangle" aria-describedby="tool-hint" aria-pressed="false">
             <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" /></svg>
             Rectangle
           </button>
-          <button data-tool="hexagon" title="Hexagon">
+          <button data-tool="hexagon" title="Hexagon" aria-describedby="tool-hint" aria-pressed="false">
             <svg viewBox="0 0 24 24"><path d="M3 12 7.5 4.2h9L21 12l-4.5 7.8h-9Z" /></svg>
             Hexagon
           </button>
-          <button data-tool="circle" title="Circle">
+          <button data-tool="circle" title="Circle" aria-describedby="tool-hint" aria-pressed="false">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg>
             Circle
           </button>
-          <button data-tool="polygon" title="Free shape: click points">
+          <button data-tool="polygon" title="Free shape: click points on the map, or put them with Enter" aria-describedby="tool-hint" aria-pressed="false">
             <svg viewBox="0 0 24 24"><path d="M3.5 18.5 8 5.5h8.5l4 13Z" /><g class="vertex"><circle cx="3.5" cy="18.5" r="1.8" /><circle cx="8" cy="5.5" r="1.8" /><circle cx="16.5" cy="5.5" r="1.8" /><circle cx="20.5" cy="18.5" r="1.8" /></g></svg>
             Free
           </button>
         </div>
-        <p id="tool-hint" class="hint">Pick a shape, then drag on the map.</p>
+        <p id="tool-hint" class="hint">Pick a shape, then drag on the map. Pressing Enter on a shape draws it around the center of the view.</p>
         <!-- While a free shape is drawn: ending it without hitting the first point or a double-tap. -->
         <button id="finish-shape" type="button" class="primary finish-shape" hidden>Finish shape</button>
       </section>
@@ -72,7 +78,25 @@
 
       <section id="selection" class="map-only" hidden>
         <h2>Selection</h2>
+        <!-- The shape's numbers, to set by hand: the arrow keys step them. Typed or stepped, the
+             shape follows at once; the value counts as saved when the field is left. -->
+        <div class="fields">
+          <span id="selection-box" class="contents">
+            <label for="selection-width">Width</label>
+            <span class="field"><input id="selection-width" type="number" autocomplete="off" min="40" step="10" /> m</span>
+            <label for="selection-height">Height</label>
+            <span class="field"><input id="selection-height" type="number" autocomplete="off" min="40" step="10" /> m</span>
+          </span>
+          <span id="selection-round" class="contents" hidden>
+            <label for="selection-radius">Radius</label>
+            <span class="field"><input id="selection-radius" type="number" autocomplete="off" min="40" step="10" /> m</span>
+          </span>
+          <label for="selection-rotation">Rotation</label>
+          <span class="field"><input id="selection-rotation" type="number" autocomplete="off" step="15" /> °</span>
+        </div>
         <dl id="selection-info"></dl>
+        <!-- The map is panned under the shape, then it's brought here: moving it without a pointer. -->
+        <button id="selection-here" type="button" class="secondary here">Move to the center of the view</button>
         <p id="selection-warning" class="warning" hidden>
           Large area: downloading the 3D data will be slow and small details may not print.
         </p>
@@ -120,7 +144,23 @@
           <ul id="data-layers"></ul>
           <p id="data-terrain" class="hint"></p>
         </details>
+        <!-- The model in words (main.ts): opened, it's read aloud to screen readers too. -->
+        <details id="model-words">
+          <summary>What's in the model</summary>
+          <p id="model-text" class="hint"></p>
+        </details>
         <p id="data-credit" class="hint credit">© OpenStreetMap contributors · terrain: AWS Terrain Tiles</p>
+      </section>
+
+      <!-- Picking an object by name, for those who can't click the 3D view (main.ts). Last in
+           the panel: its edit controls are the next stops with Tab. -->
+      <section id="object-pick" class="view3d-only">
+        <h2>Edit an object</h2>
+        <div class="object-list">
+          <input id="object-find" type="search" autocomplete="off" placeholder="Find by name…" aria-label="Find a named street, building, park or bridge" aria-controls="object-list" aria-describedby="object-find-hint" />
+          <span id="object-find-hint" class="sr-only">Narrows the list under it. Enter picks the first match; or go to the list and move with the arrows.</span>
+          <select id="object-list" size="6" aria-label="Named streets, buildings, parks and bridges in this area"></select>
+        </div>
       </section>
     </aside>
 
@@ -315,6 +355,9 @@
         <button id="bug-send" type="button" class="primary">Send</button>
       </div>
     </dialog>
+
+    <!-- Read aloud by screen readers whenever its text changes (announce.ts). -->
+    <p id="status" class="sr-only" role="status"></p>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

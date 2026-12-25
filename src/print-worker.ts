@@ -22,6 +22,8 @@ export interface PrintJob {
   nozzleMm: number;
   // File name without extension (downloads).
   name: string;
+  // What the model holds, in words: written into the file (3MF, and the zip of STLs).
+  description?: string;
   // The 3D models the edits use.
   models: ModelAsset[];
   // A download of the model the preview built: no need to build it again.
@@ -112,7 +114,7 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
       }
       next('merge');
       report('write', 0, 'Writing the files');
-      file = job.kind === 'stl' ? toSTLPieces(done) : to3MFPieces(done, job.name, credits);
+      file = job.kind === 'stl' ? toSTLPieces(done, job.description, job.name) : to3MFPieces(done, job.name, credits, job.description);
       pieces = done.length;
       const triangleCount = done.reduce((n, d) => n + d.model.triangleCount, 0);
       merged = { model: { ...model, parts: [], triangleCount }, skipped };
@@ -120,7 +122,7 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
       merged = await mergeModel(model, job.kind === 'stl', (f) => report('merge', f, label));
       next('merge');
       report('write', 0, 'Writing the file');
-      file = job.kind === 'stl' ? toSTL(merged.model) : to3MF(merged.model, job.name, credits);
+      file = job.kind === 'stl' ? toSTL(merged.model) : to3MF(merged.model, job.name, credits, job.description);
     }
     // The unmerged model's size and counts are what the page reports; no need to send its
     // triangles back.

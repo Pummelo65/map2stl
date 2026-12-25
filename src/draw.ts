@@ -2,6 +2,10 @@
 // then editing it with handles: center = move, corner = resize (rectangles and free shapes
 // stretch freely; hexagons and circles keep their ratio), top = rotate in place. A plain click outside the shape clears it,
 // with or without a drawing tool armed.
+//
+// Without a pointer, the same in numbers and keys (main.ts): a shape drawn at once around the
+// view's center, sized under Selection, moved to wherever the map was panned; a free shape
+// whose points Enter puts at the center of the view.
 
 import { Marker, type GeoJSONSource, type Map, type MapMouseEvent, type MapTouchEvent } from 'maplibre-gl';
 import { bearingTo, crossesPath, destination, distance, type LngLat } from './geo';
@@ -21,6 +25,9 @@ const SOURCE = 'selection';
 // Drags shorter than this are clicks, not shapes.
 const MIN_DRAG_PX = 5;
 const MIN_HALF_SIZE_M = 20;
+// A shape drawn around the view's center: a fifth of the view, at least and at most this.
+const MIN_DRAWN_HALF_M = 50;
+const MAX_DRAWN_HALF_M = 1500;
 // Clicking this close to the first point closes a free shape; a finger needs more room.
 const CLOSE_PX = 10;
 const CLOSE_TOUCH_PX = 28;
@@ -49,6 +56,8 @@ export class DrawController {
   // Whether the last press was a finger: the first point is then easier to hit.
   private touch = false;
   private handles: Record<Handle, Marker>;
+  // Where Enter puts a point of a free shape drawn by keyboard: the view's center.
+  private crosshair: HTMLElement;
 
   constructor(
     private map: Map,
@@ -58,6 +67,11 @@ export class DrawController {
     private onMessage: (message: string | null) => void,
     // How many points the free shape being drawn has (0: none being drawn).
     private onPoints: (count: number) => void = () => {},
+    // What a screen reader is told as it goes (the points of a free shape, a tool put away).
+    private onSay: (text: string) => void = () => {},
+    // A free shape finished by keyboard (Shift+Enter): main.ts takes the focus on to what's
+    // next, as the canvas it's on otherwise keeps it.
+    private onDone: () => void = () => {},
   ) {
     map.addSource(SOURCE, { type: 'geojson', data: emptyCollection() });
     map.addLayer({
@@ -105,13 +119,40 @@ export class DrawController {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') this.setTool(null);
     });
+
+    // A free shape by keyboard (a keyboard can't click points): main.ts gives the canvas the
+    // focus, and the view's center is where Enter puts a point (the crosshair shows where).
+    this.crosshair = document.createElement('div');
+    this.crosshair.className = 'crosshair';
+    this.crosshair.hidden = true;
+    map.getContainer().append(this.crosshair);
+    map.getContainer().addEventListener('keydown', (e) => {
+      if (this.tool !== 'polygon' || e.target !== map.getCanvas()) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey && this.finishPolygon()) this.onDone();
+        else {
+          const c = map.getCenter();
+          this.addPoint({ lngLat: [c.lng, c.lat], x: 0, y: 0 });
+        }
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.removeLastPoint();
+      } else if (e.key === 'Escape') {
+        // The page's own Esc (above) puts the tool away.
+        this.onSay('Free shape cancelled.');
+      }
+    });
   }
 
   get activeTool(): ShapeKind | null {
     return this.tool;
   }
 
-  setTool(tool: ShapeKind | null) {
+  // `byKey`: a free shape armed from the keyboard, whose points are put with Enter.
+  setTool(tool: ShapeKind | null, byKey = false) {
     // Leaving a half-drawn free shape puts back what was there before.
     if (this.points.length) {
       this.points = [];
@@ -119,6 +160,7 @@ export class DrawController {
       this.onPoints(0);
     }
     this.tool = tool;
+    this.crosshair.hidden = !(byKey && tool === 'polygon');
     this.start = null;
     this.map.getCanvasContainer().style.cursor = tool ? 'crosshair' : '';
     // Free shapes are clicked, not dragged: the map can still pan between clicks.
@@ -148,6 +190,50 @@ export class DrawController {
   clear() {
     this.show(null);
     this.onSelection(null, true);
+  }
+
+  // Without a pointer
+  //
+
+  // A shape around the view's center, drawn at once: for a keyboard, which can't drag one
+  // (main.ts). A fifth of the view each way, within limits; its exact size is set under
+  // Selection, by hand.
+  drawAtCenter(kind: ShapeKind) {
+    const canvas = this.map.getCanvas();
+    const metres = (px: number) =>
+      distance(this.map.unproject([0, 0]).toArray(), this.map.unproject([px, 0]).toArray());
+    const half = (px: number) => clamp(metres(px) * 0.2, MIN_DRAWN_HALF_M, MAX_DRAWN_HALF_M);
+    const c = this.map.getCenter();
+    const center: LngLat = [c.lng, c.lat];
+    const radius = half(Math.min(canvas.clientWidth, canvas.clientHeight));
+    this.select({
+      kind,
+      center,
+      halfWidth: kind === 'rectangle' ? half(canvas.clientWidth) : radius,
+      halfHeight: kind === 'rectangle' ? half(canvas.clientHeight) : radius,
+      rotation: this.map.getBearing(),
+    });
+  }
+
+  // The map's canvas has the focus: its Enter, Shift+Enter and Backspace are the free shape's.
+  focusMap() {
+    this.map.getCanvas().focus();
+  }
+
+  // The selection with one of its numbers set by hand (main.ts: the fields under Selection),
+  // mid-edit: it's saved when the field is left, as a drag's is on release.
+  reshape(change: Partial<Pick<Selection, 'halfWidth' | 'halfHeight' | 'rotation'>>) {
+    if (!this.current) return;
+    const sel = { ...this.current, ...change };
+    this.show(sel);
+    this.onSelection(sel, false);
+  }
+
+  // The selection brought to the view's center, wherever the map was panned to.
+  recenter() {
+    if (!this.current) return;
+    const c = this.map.getCenter();
+    this.select({ ...this.current, center: [c.lng, c.lat] });
   }
 
   // Before using the selection (Fetch): a free shape still being drawn is finished if it can
@@ -231,7 +317,7 @@ export class DrawController {
     // Edges that cross make a shape with no clear inside: refuse the point.
     const last = this.points[this.points.length - 1];
     if (last && crossesPath(last, p, this.points)) {
-      this.onMessage('That edge would cross another one. Click somewhere else.');
+      this.onMessage('That edge would cross another one. Put the point somewhere else.');
       return;
     }
     // A double-click sends two clicks first: don't add the same point twice.
@@ -246,6 +332,17 @@ export class DrawController {
     this.points.push(p);
     this.onPoints(this.points.length);
     this.showDraft(p);
+    const n = this.points.length;
+    this.onSay(`Point ${n}. ${n >= 3 ? 'Finish shape closes it (Shift+Enter).' : `${3 - n} more at least.`}`);
+  }
+
+  // The last point of the free shape being drawn, taken back (Backspace by keyboard).
+  private removeLastPoint() {
+    if (!this.points.pop()) return;
+    this.onPoints(this.points.length);
+    if (this.points.length) this.showDraft(this.points[this.points.length - 1]);
+    else this.show(this.current);
+    this.onSay(`Last point removed: ${this.points.length ? `${this.points.length} left.` : 'none left.'}`);
   }
 
   private finishPolygon(): boolean {
@@ -362,6 +459,10 @@ export class DrawController {
 function toLngLat(marker: Marker): LngLat {
   const p = marker.getLngLat();
   return [p.lng, p.lat];
+}
+
+function clamp(v: number, lo: number, hi: number) {
+  return Math.min(hi, Math.max(lo, v));
 }
 
 function emptyCollection(): GeoJSON.FeatureCollection {

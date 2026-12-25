@@ -3,11 +3,13 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import './style.css';
 import { fetchAreaData, summarize, type AreaData, type ChunkPlan, type ChunkResult, type FetchProgress, type Layer } from './area-data';
+import { say } from './announce';
 import { devLog } from './dev-log';
 import { DrawController } from './draw';
 import { countBuildings, estimateSeconds, recordSample, type EtaInput } from './eta';
-import { distance, pointInRing, type LngLat } from './geo';
+import { centroid, distance, pathLength, pointInRing, ringArea, type LngLat } from './geo';
 import { setupNavigation } from './nav';
+import { viewInWords, watchView } from './sight';
 import { DataPreview, LAYER_COLORS } from './preview';
 import { recordConsole, setupBugReport } from './bug-report';
 import { setupSearch, townAt } from './search';
@@ -36,6 +38,11 @@ const HINTS: Record<ShapeKind, string> = {
   polygon: 'Click or tap to add points; to end, click the first point again, double-click, or press Finish shape.',
 };
 
+// A free shape armed from the keyboard (a key can't click points): said where a pointer gets
+// the hint above, and the map's canvas takes the focus for its keys (draw.ts).
+const KEY_DRAWING =
+  'Move the map with the arrow keys so its center is on a corner, then press Enter to add a point there. Shift+Enter finishes the shape, Backspace removes the last point, Esc cancels.';
+
 const SHAPE_NAMES: Record<ShapeKind, string> = { rectangle: 'Rectangle', hexagon: 'Hexagon', circle: 'Circle', polygon: 'Free shape' };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -55,7 +62,13 @@ const map = new maplibregl.Map({
   hash: true,
   attributionControl: { customAttribution: 'Search © <a href="https://photon.komoot.io">Photon</a>' },
 });
-setupNavigation(map);
+// The map's canvas is a tab stop that takes the arrow keys (it moves) and + and − (it zooms):
+// said, or it's a stop that seems to do nothing.
+map.getCanvas().setAttribute('aria-describedby', 'map-keys');
+// The view in words (sight.ts): said once it settles after the zoom buttons and a search's
+// flight, and on demand (the Describe view button, which shows the words in the map's hint).
+const sight = watchView(map, viewWords, showInMapHint);
+setupNavigation(map, sight);
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // A result's "Select" button draws a selection around it, as if drawn by hand.
@@ -64,12 +77,30 @@ setupSearch(
   $('search'),
   $('search-input'),
   $('search-results'),
-  (sel) => draw?.select(sel),
-  (title, at) => (searchedPlace = { title, at }),
+  $('select-around'),
+  (sel) => {
+    // The selection's own message (onSelection) then says the place too.
+    aroundSearched = searchedPlace?.title ?? null;
+    draw?.select(sel);
+    aroundSearched = null;
+    // The button that asked is gone (it's for one place): the next step has the focus.
+    $('fetch').focus();
+    sight.expect();
+  },
+  (title, at) => {
+    searchedPlace = { title, at };
+    sight.expect();
+  },
 );
 // The place a search picked last, and the town the fetched area is in (asked once per
 // fetch): files are named after them.
 let searchedPlace: { title: string; at: LngLat } | null = null;
+// The place a selection is being drawn around: said with the selection's message, once.
+let aroundSearched: string | null = null;
+// Everything starts with a search, a dozen stops into the Tab order (the map, its controls,
+// the credits): on a computer the focus is in its box from the start. A phone keeps its
+// keyboard closed.
+if (!matchMedia('(pointer: coarse)').matches) $('search-input').focus();
 let areaTown: { selection: Selection; name?: string } | null = null;
 
 setupBugReport(bugContext, bugScreenshot);
@@ -90,15 +121,61 @@ const edits: Edits = new Map();
 let picked: ObjectPick | null = null;
 
 // Wired right away: a click before the map is ready says so instead of doing nothing.
+// A key (Enter, Space; a screen reader's activation is one too, see `lastInputKey`): a shape is
+// drawn at once around the center of the view, as a keyboard can't drag one, and a free shape
+// takes its points from Enter (draw.ts).
+let lastInputKey = false;
+window.addEventListener('keydown', () => (lastInputKey = true), true);
+window.addEventListener('pointerdown', () => (lastInputKey = false), true);
+// The shape just drawn at the center of the view, and the free shape just armed by key: each
+// said once, by the next of the selection's and the tool's messages.
+let drawnAtCenter = false;
+let armedByKey = false;
 toolButtons.forEach((btn) =>
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', (e) => {
     if (!draw) return void ($('tool-hint').textContent = 'The map is still loading…');
     const tool = btn.dataset.tool as ShapeKind;
-    draw.setTool(btn.classList.contains('active') ? null : tool);
+    const byKey = e.detail === 0 || lastInputKey;
+    if (byKey && tool !== 'polygon') {
+      drawnAtCenter = true;
+      draw.drawAtCenter(tool);
+      $('tool-hint').textContent = `${SHAPE_NAMES[tool]} drawn at the center of the view: set its size under Selection.`;
+      return;
+    }
+    armedByKey = byKey;
+    // Armed a second time by key (from its pressed button): arming it afresh, not putting it away.
+    draw.setTool(btn.classList.contains('active') && !byKey ? null : tool, byKey);
+    if (byKey) draw.focusMap();
   }),
 );
 $('clear').addEventListener('click', () => draw?.clear());
 $('finish-shape').addEventListener('click', () => draw?.finishDrawing());
+// The selection's numbers, to set by hand. Typed or stepped, the shape follows at once (as a
+// drag changes it, unsaved until the end); left with Enter or by leaving, the value counts, or
+// the shape's own comes back where it can't be (too small, not a number).
+const MIN_SIZE_M = 40;
+const sizeFields: [id: string, min: number, change: (v: number) => Partial<Selection>][] = [
+  ['selection-width', MIN_SIZE_M, (v) => ({ halfWidth: v / 2 })],
+  ['selection-height', MIN_SIZE_M, (v) => ({ halfHeight: v / 2 })],
+  ['selection-radius', MIN_SIZE_M, (v) => ({ halfWidth: v / 2, halfHeight: v / 2 })],
+  ['selection-rotation', -Infinity, (v) => ({ rotation: v })],
+];
+for (const [id, min, change] of sizeFields) {
+  const input = $<HTMLInputElement>(id);
+  const value = () => {
+    const v = Number(input.value);
+    return selection && Number.isFinite(v) && v >= min ? v : null;
+  };
+  input.addEventListener('input', () => {
+    const v = value();
+    if (v !== null) draw?.reshape(change(v));
+  });
+  input.addEventListener('change', () => {
+    if (value() === null) return showSelectionFields(selection, true);
+    saveSelection(selection);
+  });
+}
+$('selection-here').addEventListener('click', () => draw?.recenter());
 $('fetch').addEventListener('click', () => {
   if (loading) return loading.abort();
   // A free shape still being drawn is what the user means, not the shape before it.
@@ -106,7 +183,109 @@ $('fetch').addEventListener('click', () => {
   if (selection) fetchData(selection);
 });
 $('open-3d').addEventListener('click', () => open3d());
-$('close-3d').addEventListener('click', () => close3d());
+$('close-3d').addEventListener('click', () => {
+  close3d();
+  // The 3D view's controls are gone with it: back where it was opened.
+  $('open-3d').focus();
+});
+
+// Picking an object by name, for those who can't click the 3D view (viewer.ts picks by a
+// click): the named streets, buildings, parks, bridges… of the area, one entry a name, in
+// groups. A list box: a keyboard and a screen reader go through it with the arrows, and the
+// box above narrows it to a name typed.
+const OBJECT_GROUPS = ['Named buildings', 'Bridges and structures', 'Streets and paths', 'Railways', 'Rivers and canals', 'Lakes and water', 'Parks and green areas', 'Squares'];
+interface NamedObject {
+  key: string;
+  name: string;
+  group: string;
+  // How big: of one name, the biggest piece is the one listed.
+  size: number;
+}
+let namedObjects: NamedObject[] = [];
+const objectList = $<HTMLSelectElement>('object-list');
+const objectFind = $<HTMLInputElement>('object-find');
+// Letters only, small, without accents: "rathaus" finds "Rathaus".
+const letters = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function listNamedObjects() {
+  const data = areaData;
+  if (!data || data.detail !== 'full') {
+    // Selecting waits for the detailed data (see Viewer.canSelect).
+    namedObjects = [];
+    fillNamedObjects('The named streets, buildings and parks of the area are listed here once the detailed data arrives.');
+    return;
+  }
+  const osm = data.osm;
+  const byName = new Map<string, NamedObject>();
+  const add = (group: string, name: string | undefined, key: string, size: number) => {
+    if (name && size >= (byName.get(name)?.size ?? -1)) byName.set(name, { key, name, group, size });
+  };
+  const line = (l: { name?: string; id: string; path: LngLat[] }, group: string) => add(group, l.name, l.id, pathLength(l.path));
+  const area = (a: { name?: string; id: string; outer: LngLat[] }, group: string) => add(group, a.name, a.id, ringArea(a.outer));
+  // A building of several parts is one, under the whole's name (what its card shows too).
+  const titled = new Map<string, string | undefined>();
+  for (const b of osm.buildings) {
+    const key = editKey(b);
+    if (!titled.has(key)) titled.set(key, b.groupName ?? b.name);
+  }
+  for (const [key, name] of titled) add('Named buildings', name, key, 0);
+  for (const a of osm.structureAreas) area(a, 'Bridges and structures');
+  for (const l of osm.roads) line(l, l.bridge ? 'Bridges and structures' : 'Streets and paths');
+  for (const l of osm.railways) line(l, 'Railways');
+  for (const l of osm.waterways) line(l, 'Rivers and canals');
+  for (const a of osm.waterAreas) area(a, 'Lakes and water');
+  for (const a of osm.green) area(a, 'Parks and green areas');
+  for (const a of osm.pavedAreas) area(a, 'Squares');
+  namedObjects = [...byName.values()];
+  fillNamedObjects();
+}
+
+// The list box, narrowed by the box above it. `note`: the one line shown when there's
+// nothing to list yet.
+function fillNamedObjects(note = '') {
+  const want = letters(objectFind.value.trim());
+  const typed = objectFind.value.trim();
+  const shown = namedObjects.filter((o) => !want || letters(o.name).includes(want));
+  objectList.replaceChildren();
+  for (const group of OBJECT_GROUPS) {
+    const inGroup = shown.filter((o) => o.group === group).sort((a, b) => a.name.localeCompare(b.name));
+    if (!inGroup.length) continue;
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = group;
+    for (const o of inGroup) optgroup.append(new Option(o.name, o.key));
+    objectList.append(optgroup);
+  }
+  if (!shown.length) {
+    const none = new Option(typed ? `Nothing here is named like "${typed}".` : note, '');
+    none.disabled = true;
+    objectList.append(none);
+    return;
+  }
+  objectList.selectedIndex = 0;
+}
+objectFind.addEventListener('input', () => fillNamedObjects());
+// Enter in the box: the first of what's left (with one match, the arrows would have nothing
+// to move to).
+objectFind.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const first = objectList.options[0];
+  if (first && !first.disabled) viewer?.select(first.value);
+});
+objectList.addEventListener('change', () => viewer?.select(objectList.value));
+
+// "What's in the model" (the data card): shown, and read aloud. Made as it's opened, and made
+// again while it's open whenever the model changes (another area fetched, an edit, a layer
+// switched, the print preview), so it's always the model as it is now.
+function refreshModelWords() {
+  if (!$<HTMLDetailsElement>('model-words').open || !areaData) return;
+  $('model-text').textContent = modelInWords(true);
+}
+$('model-words').addEventListener('toggle', () => {
+  if (!($<HTMLDetailsElement>('model-words').open)) return;
+  refreshModelWords();
+  say($('model-text').textContent);
+});
 for (const id of ['terrain-scale', 'height-scale']) {
   let timer: number | undefined;
   // Instant stretch while dragging; one real rebuild when the slider is let go.
@@ -317,7 +496,12 @@ for (const [id, field] of [['object-size', 'scale'], ['object-height', 'heightSc
     timer = window.setTimeout(() => viewer?.setEdits(edits, { selectedOnly: true }), 0);
   });
 }
-$('object-delete').addEventListener('click', () => deletePicked());
+$('object-delete').addEventListener('click', (e) => {
+  deletePicked();
+  // Deleted from its button by keyboard: the button is gone with the card, and the focus
+  // would fall to the page. Back to the list, for the next object.
+  if (e.detail === 0 || lastInputKey) $('object-find').focus();
+});
 // Streets, railways, rivers: wider or narrower (shown on release: the ground is repainted).
 $('object-width').addEventListener('input', () => {
   if (!picked) return;
@@ -525,23 +709,46 @@ $('reset-all').addEventListener('click', () => {
 window.addEventListener('keydown', (e) => {
   if (!picked || (e.target as HTMLElement).closest('input, textarea')) return;
   if (e.key === 'Delete' || e.key === 'Backspace') deletePicked();
-  else if (e.key === 'Escape') viewer?.select(null);
+  else if (e.key === 'Escape') {
+    // Its card is gone: said, or a screen reader wouldn't know.
+    const title = picked.title;
+    viewer?.select(null);
+    say(`Deselected: ${title}.`);
+  }
 });
 
 map.on('error', (e) => console.error('Map error', e.error));
 
 map.on('load', () => {
-  draw = new DrawController(map, showTool, (sel, final) => {
+  draw = new DrawController(map, tooled, (sel, final) => {
     // Data fetched for the old shape no longer matches.
     if (sel !== selection) resetData();
     selection = sel;
     showSelection(sel);
-    if (final) saveSelection(sel);
-  }, (message) => (message ? ($('tool-hint').textContent = message) : showTool(draw?.activeTool ?? null)), (count) => {
+    // Saved, and said: a drag changes the shape many times, so it's put in words at the end.
+    if (final) {
+      saveSelection(sel);
+      saySelection(sel);
+    }
+  }, (message) => {
+    if (!message) return showTool(draw?.activeTool ?? null);
+    // Why a point was refused and the like: said too (the red outline says it only to the eye).
+    $('tool-hint').textContent = message;
+    say(message);
+  }, (count) => {
     // Shown from the first point, usable from the third (a shape needs 3).
     const finish = $<HTMLButtonElement>('finish-shape');
     finish.hidden = count === 0;
     finish.disabled = count < 3;
+  }, (text) => {
+    // The points of a free shape as they're put (the red outline says a refused one only to
+    // the eye), ahead of the view's words that may still wait for the keys to be quiet.
+    sight.hush();
+    say(text);
+  }, () => {
+    // Closed from the map's canvas by keyboard: on to its numbers, where the focus can go on
+    // to Fetch from.
+    $<HTMLInputElement>('selection-width').focus();
   });
 
   const saved = loadSelection();
@@ -555,23 +762,39 @@ map.on('load', () => {
   }
 });
 
+const IDLE_HINT = 'Pick a shape, then drag on the map. Pressing Enter on a shape draws it around the center of the view.';
+
 function showTool(tool: ShapeKind | null) {
-  toolButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tool === tool));
-  $('tool-hint').textContent = tool ? `${HINTS[tool]} Esc to cancel.` : 'Pick a shape, then drag on the map.';
+  toolButtons.forEach((btn) => {
+    const on = btn.dataset.tool === tool;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  $('tool-hint').textContent = tool ? `${HINTS[tool]} Esc to cancel.` : IDLE_HINT;
+}
+
+// A tool armed or put away: the hint on the panel, and to a screen reader the words for one
+// armed (put away, what's spoken of is the shape just drawn). Armed from the keyboard, a free
+// shape says how its points are put instead of how they're clicked.
+function tooled(tool: ShapeKind | null) {
+  showTool(tool);
+  if (!tool) return;
+  const byKey = armedByKey && tool === 'polygon';
+  armedByKey = false;
+  say(`${SHAPE_NAMES[tool]}: ${byKey ? KEY_DRAWING : `${HINTS[tool]} Esc to cancel.`}`);
 }
 
 function showSelection(sel: Selection | null) {
   $('selection').hidden = !sel;
+  showSelectionFields(sel);
   if (!sel) return;
   const info = describe(sel);
+  // Its size and rotation are the fields above; these are what they add up to, and where it is.
   const rows: [string, string][] = [
     ['Shape', SHAPE_NAMES[sel.kind]],
-    ['Size', `${formatLength(info.widthM)} × ${formatLength(info.heightM)}`],
     ['Area', formatArea(info.areaM2)],
+    ['Center', `${sel.center[1].toFixed(5)}, ${sel.center[0].toFixed(5)}`],
   ];
-  if (sel.kind === 'hexagon' || sel.kind === 'circle') rows.splice(2, 0, ['Radius', formatLength(sel.halfWidth)]);
-  rows.push(['Rotation', `${Math.round(((sel.rotation % 360) + 360) % 360)}°`]);
-  rows.push(['Center', `${sel.center[1].toFixed(5)}, ${sel.center[0].toFixed(5)}`]);
   $('selection-info').replaceChildren(
     ...rows.flatMap(([k, v]) => {
       const dt = document.createElement('dt');
@@ -598,6 +821,153 @@ function formatLength(m: number): string {
 
 function formatArea(m2: number): string {
   return m2 < 1e6 ? `${(m2 / 1e4).toFixed(1)} ha` : `${(m2 / 1e6).toFixed(2)} km²`;
+}
+
+// A selection's shape and size in words: said when it's finished, and of the view (sight.ts).
+function selectionInWords(sel: Selection): string {
+  const info = describe(sel);
+  return `${SHAPE_NAMES[sel.kind].toLowerCase()}, ${formatLength(info.widthM)} by ${formatLength(info.heightM)}, ${formatArea(info.areaM2)}`;
+}
+
+// A finished selection in words (the numbers shown under Selection): said once it's done.
+function saySelection(sel: Selection | null) {
+  const around = aroundSearched;
+  aroundSearched = null;
+  // Drawn around the center of the view by a key (Enter on its shape's button): said so, with
+  // where its size is set, once.
+  const centered = drawnAtCenter;
+  drawnAtCenter = false;
+  if (!sel) return say('Selection cleared.');
+  // A large one: how slow it is, and what won't print (the warning under the numbers).
+  const warning = $('selection-warning');
+  const size = sel.kind === 'hexagon' || sel.kind === 'circle' ? 'Radius' : 'Width and Height';
+  say(
+    `${around ? `Around ${around}: ` : ''}${selectionInWords(sel)}.${
+      centered ? ` Drawn at the center of the view. Set its size under Selection: ${size}, then Rotation.` : ''
+    }${warning.hidden ? '' : ` ${warning.textContent}`}`,
+  );
+}
+
+// The selection's numbers in their fields: the shape's own whenever it changes elsewhere
+// (drawn, dragged), except in the field being typed in, whose text is the user's until it's
+// left (`all`: there too, for a value that couldn't be used).
+function showSelectionFields(sel: Selection | null, all = false) {
+  const round = sel?.kind === 'hexagon' || sel?.kind === 'circle';
+  $('selection-round').hidden = !round;
+  $('selection-box').hidden = round;
+  if (!sel) return;
+  const set = (id: string, v: number) => {
+    const input = $<HTMLInputElement>(id);
+    if (all || document.activeElement !== input) input.value = String(Math.round(v));
+  };
+  // The fields not in use hold nothing (not the last shape's numbers).
+  const blank = (id: string) => {
+    $<HTMLInputElement>(id).value = '';
+  };
+  if (round) {
+    set('selection-radius', sel.halfWidth);
+    blank('selection-width');
+    blank('selection-height');
+  } else {
+    set('selection-width', sel.halfWidth * 2);
+    set('selection-height', sel.halfHeight * 2);
+    blank('selection-radius');
+  }
+  set('selection-rotation', ((sel.rotation % 360) + 360) % 360);
+}
+
+// The map's view in words (sight.ts), with what the page knows of the area fetched.
+function viewWords(): string {
+  return viewInWords(map, {
+    names: localNames,
+    selection: () => (selection ? { text: selectionInWords(selection), ring: describe(selection).ring } : null),
+  });
+}
+
+// The fetched area's named things in the view, for the view in words: the place searched for,
+// then its named buildings, bridges, parks and water.
+function localNames(inView: (p: LngLat) => boolean): string[] {
+  const out: string[] = [];
+  if (searchedPlace && inView(searchedPlace.at)) out.push(`${searchedPlace.title} (the place searched for)`);
+  const osm = areaData?.osm;
+  if (!osm) return out;
+  for (const b of osm.buildings) {
+    const name = b.groupName ?? b.name;
+    if (name && inView(centroid(b.outer))) out.push(name);
+  }
+  for (const a of [...osm.structureAreas, ...osm.green, ...osm.waterAreas]) if (a.name && inView(a.outer[0])) out.push(a.name);
+  return [...new Set(out)];
+}
+
+// The Describe view button's words, shown where the map's hint is: to the eye, a button that
+// only speaks does nothing. The hint comes back when the view moves, or after a while.
+const mapHint = document.querySelector<HTMLElement>('.nav-hint')!;
+const mapHintHtml = mapHint.innerHTML;
+let hintTimer: number | undefined;
+function showInMapHint(words: string) {
+  mapHint.textContent = words;
+  clearTimeout(hintTimer);
+  hintTimer = window.setTimeout(mapHintBack, 15_000);
+}
+function mapHintBack() {
+  clearTimeout(hintTimer);
+  mapHint.innerHTML = mapHintHtml;
+}
+map.on('movestart', mapHintBack);
+
+// Where the model is, in words: the place searched for, when it's inside the area, and the
+// town. (The file's name is made of the same: printName.)
+function placeNames(data: AreaData): string[] {
+  const ring = describe(data.selection).ring;
+  return [
+    searchedPlace && pointInRing(searchedPlace.at, ring) ? searchedPlace.title : null,
+    areaTown?.selection === data.selection ? areaTown.name : null,
+  ].filter((s): s is string => !!s);
+}
+
+// The model in words: where and how big, what's in it layer by layer, what was changed, and
+// (once it was previewed) the print. A sanity check by ear (announce.ts) and in the data
+// card, and written into the files (export-files.ts), so that a file says what it holds.
+function modelInWords(withPrint: boolean): string {
+  const data = areaData;
+  if (!data) return '';
+  const info = describe(data.selection);
+  const where = placeNames(data).join(', ');
+  const out = [
+    `${where ? `${where}: ` : ''}A ${SHAPE_NAMES[data.selection.kind].toLowerCase()} ${formatLength(info.widthM)} by ${formatLength(info.heightM)}, ${formatArea(info.areaM2)}.`,
+    data.detail === 'tiles' ? 'The quick version, from the map tiles: no roof shapes, colours, trees or walls yet.' : 'The detailed OpenStreetMap data.',
+  ];
+  // The layers as they are now (a deleted building isn't counted), and the ones switched off.
+  const off: string[] = [];
+  for (const { layer, label, count, detail } of summarize({ ...data, osm: applyEdits(data.osm, edits) })) {
+    if (!count) continue;
+    out.push(`${count.toLocaleString()} ${label.toLowerCase()}${detail ? ` (${detail})` : ''}.`);
+    if (!visibleLayers.has(layer)) off.push(label.toLowerCase());
+  }
+  if (off.length) out.push(`Switched off: ${off.join(', ')}.`);
+  out.push($('data-terrain').textContent);
+  const changed = $('edits-count').textContent;
+  out.push(changed === 'No edits' ? 'No edits.' : `Edits: ${changed}.`);
+  const { terrain, heights } = scales();
+  // The defaults (1.5 and 1, as the panel starts) aren't worth a mention.
+  if (terrain !== 1.5 || heights !== 1) out.push(`Terrain height ×${terrain}, object height ×${heights}.`);
+  if (picked) out.push(`Selected: ${picked.title}, ${picked.info}.`);
+  if (withPrint && previewed) {
+    const [x, y, z] = previewed.model.sizeMm.map((v) => Math.round(v));
+    const pieces = previewed.model.pieces?.length;
+    out.push(`Printed ${x} by ${y} by ${z} mm, ${previewed.model.triangleCount.toLocaleString()} triangles${pieces ? `, in ${pieces} pieces` : ''}.`);
+    const warning = $('print-warning');
+    if (!warning.hidden && !warning.classList.contains('ok')) out.push(warning.textContent);
+  }
+  return out.filter(Boolean).join(' ');
+}
+
+// The 3D view open, and what's in it at a glance (the counts line of the data card).
+function say3d() {
+  const counts = $('data-summary').textContent.replaceAll(' · ', '; ');
+  // The map's tilt into 3D is a move, and would have its view described over this.
+  sight.hush();
+  say(`3D view ready: ${counts}. To edit an object, pick it by name in the list at the bottom of the panel.`);
 }
 
 async function fetchData(sel: Selection) {
@@ -643,12 +1013,20 @@ async function fetchData(sel: Selection) {
       // The quick version from the map tiles: usable right away, replaced when the full one lands.
       (quick) => {
         status.textContent = 'Quick version from the map tiles. Roofs, colors, trees and walls are on their way.';
+        // The map's fit to the area (showData) isn't put in words: it would come over the
+        // selection's own message, said a moment ago.
+        sight.hush();
         showData(quick);
       },
     );
     $('data-progress').hidden = true;
     status.textContent = '';
     showData(data);
+    // Said: the line above just went quiet, and what's next is a button that appeared (the
+    // next one on from Fetch, where the focus is). Not the view, after the map's fit to the
+    // area just shown (showData), which would be described over it so soon after a search.
+    sight.hush();
+    say(`3D data in: ${$('data-summary').textContent.replaceAll(' · ', '; ')}. The next button opens the 3D view.`);
   } catch (err) {
     if (controller.signal.aborted) {
       // Cancelled, or replaced by a new selection: resetData() already tidied up.
@@ -728,6 +1106,7 @@ function showData(data: AreaData) {
         preview?.setVisible(layer, box.checked);
         viewer?.setLayerVisible(layer, box.checked);
         updatePrintPreview();
+        refreshModelWords();
       });
       const swatch = document.createElement('span');
       swatch.className = 'swatch';
@@ -777,6 +1156,8 @@ function showData(data: AreaData) {
   showExport();
   updatePrintPreview();
   showSelectHint();
+  listNamedObjects();
+  refreshModelWords();
 }
 
 // Each request answered teaches the estimate how long one takes, from the try that answered
@@ -946,6 +1327,10 @@ async function open3d() {
     showExport();
     showSelectHint();
     showEditsSummary();
+    say3d();
+    // The button just pressed is gone with the map's panel: the 3D view's first control has
+    // the focus (left alone, it falls to the page).
+    $('close-3d').focus();
   } catch (err) {
     console.error('3D view failed', err);
     close3d();
@@ -1084,6 +1469,8 @@ function showScales() {
 // `others`: more objects to delete with it (the ones overlapping it).
 function deletePicked(others: string[] = []) {
   if (!picked) return;
+  // Said: that it's gone from the 3D view can't be seen.
+  say(`Deleted: ${picked.title}.`);
   // The other edits stay, for Restore deleted. A wood loses its trees, not itself.
   edits.set(picked.key, { ...edits.get(picked.key), ...(picked.forest ? { noTrees: true } : { deleted: true }) });
   for (const key of others) edits.set(key, { ...edits.get(key), deleted: true });
@@ -1094,9 +1481,18 @@ function deletePicked(others: string[] = []) {
 
 let shownModelKey: string | null = null;
 function showPick(pick: ObjectPick | null) {
+  // Another object (not the same one shown again after an edit): what it is, said. The list
+  // or the 3D view has the focus, and neither reads the card.
+  if (pick && pick.key !== picked?.key) say(`Selected: ${pick.title}, ${pick.info}.`);
   picked = pick;
   $('object-edit').hidden = !pick;
-  if (!pick) return;
+  // The card's last sentence names what's picked.
+  if (!pick) {
+    refreshModelWords();
+    return;
+  }
+  // Picked in the 3D view: the list says which one.
+  if ([...objectList.options].some((o) => o.value === pick.key)) objectList.value = pick.key;
   $('object-title').textContent = pick.title;
   $('object-info').textContent = pick.info;
   $('object-size-row').hidden = !pick.canSize;
@@ -1618,6 +2014,7 @@ function showEditsSummary() {
   const defaults = scales().terrain === 1.5 && scales().heights === 1;
   $<HTMLButtonElement>('reset-all').disabled = !edits.size && defaults;
   showOfficialArea();
+  refreshModelWords();
 }
 
 // Selecting waits for the detailed data (see Viewer.canSelect).
@@ -1673,7 +2070,8 @@ async function runPrintJob(
   const models = await withTriangles(usedModels());
   const lent = models.filter((m) => m !== modelAssets.get(m.id)).map((m) => m.triangles.buffer as ArrayBuffer);
   const pieces = pieceSpec();
-  const job: PrintJob = { kind, data, edits, scales: scales(), visible: [...visibleLayers], options, nozzleMm, name: printName(data), models, previewed, pieces };
+  // The file says what it holds (export-files.ts).
+  const job: PrintJob = { kind, data, edits, scales: scales(), visible: [...visibleLayers], options, nozzleMm, name: printName(data), models, previewed, pieces, description: modelInWords(!!previewed) };
   const worker = new Worker(new URL('./print-worker.ts', import.meta.url), { type: 'module' });
   own?.(worker);
   const bar = printProgress.start(worker);
@@ -1821,6 +2219,7 @@ async function updatePrintPreview() {
   previewWorker?.terminate();
   // Settings changed: the download waits for the new preview.
   previewed = null;
+  refreshModelWords();
   $<HTMLButtonElement>('download').disabled = true;
   const status = $('export-status');
   status.textContent = 'Building the preview…';
@@ -1834,6 +2233,7 @@ async function updatePrintPreview() {
     $('explode-row').hidden = !result.model.pieces;
     showThinWarning(result.thin, nozzle, minFeatureMm, result.model.crownMm);
     previewed = { model: result.model, thin: result.thin, nozzle, minFeatureMm };
+    refreshModelWords();
     $<HTMLButtonElement>('download').disabled = false;
     const [x, y, z] = result.model.sizeMm.map((v) => Math.round(v));
     // 3D models a cut crosses but couldn't cut (not closed): whole, in one piece each.
@@ -1903,7 +2303,7 @@ async function downloadScene(binary: boolean) {
   status.textContent = 'Writing the file…';
   try {
     const credits = sourceCredits(areaData, usedModels(), [...visibleLayers]);
-    const file = await viewer.exportGltf(binary, ['© OpenStreetMap contributors', ...credits].join('; '));
+    const file = await viewer.exportGltf(binary, ['© OpenStreetMap contributors', ...credits].join('; '), modelInWords(false));
     saveFile(file, binary ? 'glb' : 'gltf');
     const more = credits.length ? ` and ${credits.join('; ')}` : '';
     // Meters, but with the view's multipliers: a Blender user needs to know heights aren't true.

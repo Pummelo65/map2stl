@@ -35,18 +35,20 @@ const VIEW_ONLY = ['groundY', 'rock', 'shade'];
 
 // `roots`: the groups to export; each child counts if it's shown (its layer is on), whether
 // or not the group itself is (the print preview hides the scene). `terrainTop`: the mesh
-// whose texture gets the relief baked in.
+// whose texture gets the relief baked in. `description`: what the model holds, in with the
+// credits (so a file says what it is).
 export async function sceneToGltf(
   renderer: WebGLRenderer,
   roots: Object3D[],
   terrainTop: Mesh | null,
   binary: boolean,
   credits: string,
+  description = '',
 ): Promise<Blob> {
   // A scene, not a group: glTF readers show its name, and its extras carry the credits.
   const out = new Scene();
   out.name = 'map2stl';
-  out.userData = { credits };
+  out.userData = description ? { credits, description } : { credits };
   for (const root of roots) {
     root.updateMatrixWorld(true);
     for (const child of root.children) {

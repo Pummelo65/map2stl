@@ -416,14 +416,15 @@ export class Viewer {
 
   // Switches the print preview between one color for all parts and each part's own.
   // The scene as shown (layers on, edits, multipliers), as a glTF file (gltf.ts). The
-  // selected object goes back into place for it, untinted.
-  async exportGltf(binary: boolean, credits: string): Promise<Blob> {
+  // selected object goes back into place for it, untinted. `description`: what the model
+  // holds, written in the file beside the credits.
+  async exportGltf(binary: boolean, credits: string, description = ''): Promise<Blob> {
     // Loaded on first use: the exporter isn't needed to look at the view.
     const { sceneToGltf } = await import('./gltf');
     const selected = this.selected;
     if (selected) this.select(null);
     try {
-      return await sceneToGltf(this.renderer, [this.terrain, this.objects], this.terrainTop, binary, credits);
+      return await sceneToGltf(this.renderer, [this.terrain, this.objects], this.terrainTop, binary, credits, description);
     } finally {
       if (selected) this.select(selected);
     }

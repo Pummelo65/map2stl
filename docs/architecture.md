@@ -75,9 +75,11 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | File | Role |
 |---|---|
 | `src/main.ts` | Map setup and all panel wiring (selection, fetching, layers, 3D, editing) |
-| `src/search.ts` | Photon search box: towns, streets, addresses, landmarks |
-| `src/nav.ts` | Orbit drag (grabbed point follows the cursor) and the navigation control |
-| `src/draw.ts` | Drawing shapes on the map, free shapes, edit handles |
+| `src/search.ts` | Photon search box (towns, streets, addresses, landmarks) as a combo box a screen reader can use |
+| `src/nav.ts` | Orbit drag (grabbed point follows the cursor) and the navigation control (zoom, compass, 2D/3D, Describe view) |
+| `src/draw.ts` | Drawing shapes on the map, free shapes, edit handles; the same by keyboard (a shape around the view's center, points put with Enter) |
+| `src/announce.ts` | The one status line a screen reader reads (`say`); each message replaces the last |
+| `src/sight.ts` | The view in words (zoom, direction, the names in sight) and when it is said |
 | `src/selection.ts` | The `Selection` type, outline, handles, persistence |
 | `src/geo.ts` | Spherical geometry and polygon helpers |
 | `src/area-data.ts` | Fetch orchestration (quick, full, terrain), request parts sized by predicted answer, per-layer summary |
@@ -145,9 +147,17 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
   buildings keep a per-triangle owner index so clicks can be traced back to one building.
 - **Roofs** are strips between the eave outline and an inner outline (a ridge line, a
   point, or shrinking rings): exact for rectangles, approximate otherwise.
+- **Screen readers get words, not the map.** One polite live region (`announce.ts`) says
+  everything that happens: what was found, what was drawn, what the view shows, what's in
+  the model. A message replaces the one before it, so nothing is said twice, and a move
+  the app makes itself isn't described over a message (a fit to the area, the tilt into
+  3D). What can be done with a mouse can be done with the keyboard: a shape is drawn
+  around the center of the view and sized in number fields, objects are picked by name.
 
 ## Testing
 
 There's no automated test suite yet. Changes are checked with `npm run build` (strict
 type-checking) and by driving the app in a headless browser (Playwright) against saved
-Overpass answers, to avoid loading the public servers.
+Overpass answers, to avoid loading the public servers. For the screen reader side, the
+browser is driven with real key events and Chrome's accessibility tree and the status
+line are read back; it hasn't been checked against a real screen reader beyond that.

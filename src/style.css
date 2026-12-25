@@ -223,10 +223,7 @@ header {
   border-color: var(--accent);
 }
 
-.bug-status:empty {
-  display: none;
-}
-
+/* (The bug dialog's status, empty: see #data-status.) */
 .bug-status {
   margin: 8px 0 0;
   font-size: 13px;
@@ -255,6 +252,21 @@ header p,
   margin: 2px 0 0;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* For screen readers only (announce.ts, hints read with a control): in the accessibility
+   tree, out of the layout. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 h2 {
@@ -412,6 +424,18 @@ button.secondary {
   font-size: 13px;
 }
 
+/* The area around the place last picked (a street, an address, a landmark): under the box,
+   where a keyboard gets to it. The list's own Select buttons are for a mouse and a finger. */
+#search #select-around {
+  flex-basis: 100%;
+  margin-top: 8px;
+  border-radius: 8px;
+}
+
+#search #select-around[hidden] {
+  display: none;
+}
+
 /* The data's layers, folded on the map behind a line of counts */
 
 #data-details summary {
@@ -425,8 +449,51 @@ button.secondary {
   margin-bottom: 12px;
 }
 
+/* The model in words (main.ts): folded like the layers above it. */
+#model-words summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+#model-words[open] summary {
+  margin-bottom: 8px;
+}
+
 #progress-3d {
   margin-top: 8px;
+}
+
+/* Picking an object by name (main.ts): the box narrows the list under it. */
+.object-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#object-find,
+#object-list {
+  width: 100%;
+  font: inherit;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+#object-find {
+  padding: 8px 10px;
+  outline: none;
+}
+
+#object-find:focus {
+  border-color: var(--accent);
+}
+
+#object-list {
+  padding: 4px;
 }
 
 /* Tools */
@@ -495,6 +562,67 @@ dd {
   font-variant-numeric: tabular-nums;
 }
 
+/* The selection's numbers (main.ts): width and height, or the radius of a round shape; each
+   pair is shown or hidden as one, so each sits in a wrapper that isn't a box of its own. */
+#selection .fields {
+  margin-bottom: 10px;
+}
+
+#selection .contents {
+  display: contents;
+}
+
+#selection .contents[hidden] {
+  display: none;
+}
+
+#selection .here {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+}
+
+/* The crosshair of a free shape put point by point with Enter (draw.ts): where the next
+   point goes, at the center of the map. */
+.crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.crosshair[hidden] {
+  display: none;
+}
+
+.crosshair::before,
+.crosshair::after {
+  content: '';
+  position: absolute;
+  background: var(--accent);
+  outline: 1px solid #ffffff;
+}
+
+.crosshair::before {
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  margin-left: -1px;
+}
+
+.crosshair::after {
+  top: 50%;
+  left: 0;
+  height: 2px;
+  width: 100%;
+  margin-top: -1px;
+}
+
 .warning {
   margin: 10px 0 0;
   padding: 8px 10px;
@@ -556,6 +684,16 @@ dd {
   font-weight: 700;
 }
 
+/* The view in words (sight.ts): a button with words of its own, so wider than the others. */
+.nav-control .describe {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .nav-control .compass {
   border-radius: 50%;
   cursor: grab;
@@ -612,9 +750,20 @@ dd {
 
 /* Fetched data */
 
-#data-status:empty,
 #data-terrain:empty {
   display: none;
+}
+
+/* A status line empty takes no room, but stays in the page: one that was display:none isn't
+   heard the first time it speaks (these are read aloud by screen readers). */
+#data-status:empty,
+.bug-status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 #data-status.error {

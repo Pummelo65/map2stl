@@ -2,8 +2,13 @@
 // free, no API key, typo tolerant. Towns, streets, addresses and landmarks ("Eiffel Tower",
 // "Via Roma 12, Modena"), ranked by fame and then by closeness to where the map is. Also the
 // town a point is in (for searching a landmark's models by name and town).
+//
+// The box is a combobox for screen readers (announce.ts says what was found): the arrows move
+// through the suggestions, which are read as the options of a listbox while the focus, and
+// the typing, stay in the box.
 
 import { Marker, type Map } from 'maplibre-gl';
+import { say } from './announce';
 import { distance, type LngLat } from './geo';
 import type { Selection } from './selection';
 
@@ -116,6 +121,11 @@ function toResult(f: PhotonFeature): Result | null {
   return { kind, title, label, where, center: f.geometry.coordinates, bounds: e && [e[0], e[3], e[2], e[1]], osmKey: p.osm_key, type: p.type };
 }
 
+// A result in words, its parts apart: in the list they touch ("HamburgTownErie County…").
+function described(r: Result): string {
+  return [r.title, r.kind === 'address' ? null : r.label.toLowerCase(), r.where].filter(Boolean).join(', ');
+}
+
 const boundsOf = (r: Result): [number, number, number, number] => r.bounds ?? [r.center[0], r.center[1], r.center[0], r.center[1]];
 
 // Whether two results are within about two kilometers of each other.
@@ -209,6 +219,9 @@ export function setupSearch(
   form: HTMLFormElement,
   input: HTMLInputElement,
   list: HTMLUListElement,
+  // Draws the area around the place last picked, for those who can't click the list's own
+  // Select buttons (the box loses the focus on the way to them, and the list closes).
+  around: HTMLButtonElement,
   onSelect: (sel: Selection) => void,
   // Every place picked (files get named after it).
   onPick: (title: string, at: LngLat) => void,
@@ -223,6 +236,9 @@ export function setupSearch(
     list.replaceChildren(
       ...results.map((r, i) => {
         const li = document.createElement('li');
+        li.id = `search-result-${i}`;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-label', described(r));
         li.className = i === active ? 'active' : '';
         const text = document.createElement('div');
         const title = document.createElement('strong');
@@ -243,6 +259,11 @@ export function setupSearch(
           select.className = 'secondary';
           select.textContent = 'Select area';
           select.title = 'Go there and select the area around it';
+          // For a mouse and a finger: it's gone from under a Tab (the box loses the focus,
+          // and the list closes), and a click does nothing. The button under the box is
+          // the way without a pointer.
+          select.tabIndex = -1;
+          select.setAttribute('aria-hidden', 'true');
           select.addEventListener('mousedown', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -254,6 +275,33 @@ export function setupSearch(
       }),
     );
     list.hidden = results.length === 0;
+    input.setAttribute('aria-expanded', String(results.length > 0));
+  };
+
+  const open = () => {
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+
+  const close = () => {
+    list.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    active = -1;
+    input.removeAttribute('aria-activedescendant');
+  };
+
+  // The option the arrows are on: marked on the options already drawn, so the list isn't
+  // built again, and read as the one chosen while the focus stays in the box.
+  const mark = () => {
+    [...list.children].forEach((li, i) => {
+      li.classList.toggle('active', i === active);
+      if (i === active) li.setAttribute('aria-selected', 'true');
+      else li.removeAttribute('aria-selected');
+    });
+    if (active < 0) return input.removeAttribute('aria-activedescendant');
+    const li = list.children[active];
+    input.setAttribute('aria-activedescendant', li.id);
+    li.scrollIntoView({ block: 'nearest' });
   };
 
   // A pin on the place picked, until the next search: zoomed out, it's easy to lose.
@@ -261,22 +309,32 @@ export function setupSearch(
   const go = (r: Result, select = false) => {
     input.value = r.title;
     results = [];
+    active = -1;
     render();
-    input.blur();
+    // A phone's keyboard goes, to show the map; elsewhere the focus stays in the box, where
+    // the next place is typed (a blur left it on nothing at all).
+    if (matchMedia('(pointer: coarse)').matches) input.blur();
     onPick(r.title, r.center);
     pin?.remove();
     pin = select ? null : new Marker({ color: '#ff6b2c' }).setLngLat(r.center).addTo(map);
+    // What was found, in words; and that the area around it can be drawn (not for a town,
+    // a region: there's no one thing to draw around).
+    const found = `${described(r)}. Going there.`;
+    around.hidden = select || r.kind === 'place';
+    around.textContent = `Draw the area around ${r.title}`;
+    around.onclick = () => go(r, true);
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 2000;
     if (select) {
       const sel = selectionAround(r);
       onSelect(sel);
       const dLng = sel.halfWidth / (111_320 * Math.cos((sel.center[1] * Math.PI) / 180));
       const dLat = sel.halfHeight / 110_540;
       const [lng, lat] = sel.center;
-      map.fitBounds([[lng - dLng, lat - dLat], [lng + dLng, lat + dLat]], { padding: 80, duration: 2000 });
-    } else if (r.bounds) {
-      map.fitBounds([[r.bounds[0], r.bounds[1]], [r.bounds[2], r.bounds[3]]], { padding: 40, maxZoom: MAX_ZOOM[r.kind], duration: 2000 });
+      map.fitBounds([[lng - dLng, lat - dLat], [lng + dLng, lat + dLat]], { padding: 80, duration });
     } else {
-      map.flyTo({ center: r.center, zoom: ZOOM[r.kind], duration: 2000 });
+      if (r.bounds) map.fitBounds([[r.bounds[0], r.bounds[1]], [r.bounds[2], r.bounds[3]]], { padding: 40, maxZoom: MAX_ZOOM[r.kind], duration });
+      else map.flyTo({ center: r.center, zoom: ZOOM[r.kind], duration });
+      say(around.hidden ? found : `${found} The button under the search box draws the area around it.`);
     }
   };
 
@@ -286,14 +344,23 @@ export function setupSearch(
     // Nearer results first among equally known ones; the bias fades as the map zooms out.
     const { lng, lat } = map.getCenter();
     const bias = `&lat=${lat.toFixed(4)}&lon=${lng.toFixed(4)}&zoom=${Math.round(map.getZoom())}`;
+    // Said to whoever is still waiting for it: the words typed on since are another query's.
+    const here = () => document.activeElement === input && input.value.trim() === q;
     try {
       const res = await fetch(`${PHOTON_URL}&lang=${lang}${bias}&q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      if (!res.ok) throw new Error(`Photon answered ${res.status}`);
       const features: PhotonFeature[] = (await res.json()).features ?? [];
       results = merge(features.map(toResult).filter((r): r is Result => r !== null), q).slice(0, SHOWN);
       active = -1;
       render();
+      if (here()) say(results.length ? `${results.length} suggestion${results.length === 1 ? '' : 's'}` : `No places found for ${q}.`);
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') console.warn('Search failed', err);
+      if ((err as Error).name !== 'AbortError') {
+        console.warn('Search failed', err);
+        results = [];
+        render();
+        if (here()) say(`The search didn't answer. Try again in a moment.`);
+      }
     }
   };
 
@@ -310,20 +377,30 @@ export function setupSearch(
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
+    // Closed with Esc, and Enter: the suggestions come back rather than a place no one saw.
+    if (list.hidden && results.length) return void open();
     if (results.length) go(results[Math.max(active, 0)]);
   });
 
   input.addEventListener('keydown', (e) => {
+    // The list is the box's own: its keys stay there (Esc elsewhere on the page cancels a
+    // drawing tool).
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && results.length) {
       e.preventDefault();
+      e.stopPropagation();
+      if (list.hidden) open();
       active = (active + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
-      render();
+      mark();
     } else if (e.key === 'Escape') {
-      list.hidden = true;
+      e.stopPropagation();
+      if (!list.hidden) {
+        e.preventDefault();
+        close();
+      }
     }
   });
-  input.addEventListener('blur', () => (list.hidden = true));
+  input.addEventListener('blur', close);
   input.addEventListener('focus', () => {
-    if (results.length) list.hidden = false;
+    if (results.length) open();
   });
 }
