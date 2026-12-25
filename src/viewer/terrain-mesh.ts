@@ -47,15 +47,24 @@ export interface Grid {
 
 export function terrainGrid(t: Terrain): Grid {
   const step = Math.ceil(Math.max(t.width, t.height) / MAX_GRID);
-  const colX = (c: number) => Math.min(c * step, t.width - 1);
-  const rowY = (r: number) => Math.min(r * step, t.height - 1);
+  const cols = Math.ceil((t.width - 1) / step) + 1;
+  const rows = Math.ceil((t.height - 1) / step) + 1;
+  // The grid's lines lie on the raster's pixel centres, except the outermost two, which lie
+  // on the raster's edges (in pixel coordinates, where the centres are the integers): the
+  // raster is whole map tiles, so a selection's edge can reach half a pixel past the
+  // outermost centres, and terrain clamped to them would fall short of what is cut to the
+  // selection — its floors would hang in the air along that side. The heights still come
+  // from the samples: the edge line takes the outermost sample's.
+  const sample = (i: number, n: number) => Math.min(i * step, n - 1);
+  const colX = (c: number) => (c === cols - 1 ? t.width - 0.5 : c === 0 ? -0.5 : c * step);
+  const rowY = (r: number) => (r === rows - 1 ? t.height - 0.5 : r === 0 ? -0.5 : r * step);
   return {
     step,
-    cols: Math.ceil((t.width - 1) / step) + 1,
-    rows: Math.ceil((t.height - 1) / step) + 1,
+    cols,
+    rows,
     colX,
     rowY,
-    height: (c, r) => t.heights[rowY(r) * t.width + colX(c)],
+    height: (c, r) => t.heights[sample(r, t.height) * t.width + sample(c, t.width)],
   };
 }
 
@@ -216,8 +225,12 @@ export function buildTerrain(
       const outline = loop.map((i) => new Vector2(pos[3 * i], pos[3 * i + 2]));
       for (const [a, b, c] of ShapeUtils.triangulateShape(outline, [])) {
         const [pa, pb, pc] = [base3(loop[a]), base3(loop[b]), base3(loop[c])];
-        // Normal y < 0 means facing down.
-        const ny = (pb[2] - pa[2]) * (pc[0] - pa[0]) - (pb[0] - pa[0]) * (pc[2] - pa[2]);
+        // Normal y < 0 means facing down. A rim can hold three collinear points (a straight
+        // run along the outline, through grid vertices); collinear as the buffer holds them
+        // (float32), the triangulation's triangle has no area and no normal: passed over.
+        const f = Math.fround;
+        const ny = (f(pb[2]) - f(pa[2])) * (f(pc[0]) - f(pa[0])) - (f(pb[0]) - f(pa[0])) * (f(pc[2]) - f(pa[2]));
+        if (!ny) continue;
         side.push(...pa, ...(ny < 0 ? pb : pc), ...(ny < 0 ? pc : pb));
       }
     }
