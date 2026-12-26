@@ -69,8 +69,9 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 4. **3D** (`viewer/`): building edits are applied, everything is cut to the selection
    outline, then turned into meshes in a local metric frame.
 5. **Export** (`export.ts`, in `print-worker.ts`): the same scene built as closed solids in
-   millimeters, ground layers carved in (`print-ground.ts`), merged with manifold-3d
-   (`merge.ts`) and written as STL or 3MF (`export-files.ts`). GLB and glTF are written from
+   millimeters, ground layers carved in (`print-ground.ts`), made into closed solids
+   (`shells.ts`), merged with manifold-3d (`merge.ts`) and written as STL or 3MF
+   (`export-files.ts`). GLB and glTF are written from
    the 3D view itself (`viewer/gltf.ts`).
 
 ## Files
@@ -127,9 +128,10 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/export.ts` | The printable model: closed solids in millimeters, a part per layer |
 | `src/print-ground.ts` | Streets, water, parks, squares and sand carved into the print |
 | `src/print-worker.ts` | Builds the print preview and the files off the main thread |
-| `src/merge.ts` | Unites the solids into one watertight solid per part (manifold-3d) |
+| `src/shells.ts` | Triangles seen as a surface: the shells they form, and `mend`, which makes closed solids of what it can (duplicates out, open rims patched, sheets dropped) |
+| `src/merge.ts` | Unites the solids into one watertight solid per part (manifold-3d); what can't be made solid is left out and counted |
 | `src/export-files.ts` | Binary STL and colored 3MF, with the OpenStreetMap credit |
-| `src/viewer/roofs.ts` | Roof shapes from `roof:shape` |
+| `src/viewer/roofs.ts` | Roof shapes from `roof:shape`, each checked to close over its outline |
 | `src/viewer/gltf.ts` | The 3D view as GLB / glTF: relief baked into the texture, trees as one mesh |
 | `src/bug-report.ts` | The "?" bug report: message, context, screenshot, recent errors; posted to the function, or zipped |
 | `functions/api/bug-report.ts` | Cloudflare Pages Function: turns a report into a GitHub issue (files on the `bug-reports` branch) |
