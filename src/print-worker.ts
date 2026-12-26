@@ -34,7 +34,7 @@ export interface PrintJob {
 
 export type PrintResult =
   // `pieces`: how many the file has.
-  | { ok: true; model: PrintModel; thin: ThinObjects; file?: Blob; skipped?: number; credits?: string[]; pieces?: number }
+  | { ok: true; model: PrintModel; thin: ThinObjects; file?: Blob; leftOut?: number; pinched?: number; hovering?: number; credits?: string[]; pieces?: number }
   | { ok: false; message: string };
 
 // Sent while it works: how far along (0 to 1) and what it's doing.
@@ -96,11 +96,13 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
     const credits = sourceCredits(job.data, job.models, job.visible);
     let file: Blob;
     let pieces: number | undefined;
-    let merged: { model: PrintModel; skipped: number };
+    let merged: { model: PrintModel; leftOut: number; pinched: number; hovering: number };
     if (model.pieces) {
       const list = model.pieces;
       const done: { name: string; model: PrintModel; offset: [number, number] }[] = [];
-      let skipped = 0;
+      let leftOut = 0;
+      let pinched = 0;
+      let hovering = 0;
       // On the plate a little apart, as on the map, so they don't overlap.
       const GAP = 10;
       for (let i = 0; i < list.length; i++) {
@@ -108,7 +110,9 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
         // The keys laid out in rows for one plate, before they're merged into one solid.
         const piece = keys ? packKeys(pieceOf(model, i)) : pieceOf(model, i);
         const m = await mergeModel(piece, job.kind === 'stl', (f) => report('merge', (i + f) / list.length, label));
-        skipped += m.skipped;
+        leftOut += m.leftOut;
+        pinched += m.pinched;
+        hovering += m.hovering;
         if (!m.model.parts.length) continue;
         done.push({ name: keys ? `${job.name}-keys` : `${job.name}-r${row + 1}c${col + 1}`, model: m.model, offset: keys ? [model.sizeMm[0] / 2 + (model.grid?.cols ?? 1) * GAP + 10, 0] : [col * GAP, -row * GAP] });
       }
@@ -117,7 +121,7 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
       file = job.kind === 'stl' ? toSTLPieces(done, job.description, job.name) : to3MFPieces(done, job.name, credits, job.description);
       pieces = done.length;
       const triangleCount = done.reduce((n, d) => n + d.model.triangleCount, 0);
-      merged = { model: { ...model, parts: [], triangleCount }, skipped };
+      merged = { model: { ...model, parts: [], triangleCount }, leftOut, pinched, hovering };
     } else {
       merged = await mergeModel(model, job.kind === 'stl', (f) => report('merge', f, label));
       next('merge');
@@ -126,7 +130,7 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
     }
     // The unmerged model's size and counts are what the page reports; no need to send its
     // triangles back.
-    reply({ ok: true, model: { ...merged.model, parts: [] }, thin: { objects: new Map(), counts: thin.counts }, file, skipped: merged.skipped, credits, pieces }, null);
+    reply({ ok: true, model: { ...merged.model, parts: [] }, thin: { objects: new Map(), counts: thin.counts }, file, leftOut: merged.leftOut, pinched: merged.pinched, hovering: merged.hovering, credits, pieces }, null);
   } catch (err) {
     console.error('Print build failed', err);
     reply({ ok: false, message: (err as Error).message }, null);
