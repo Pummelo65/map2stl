@@ -200,20 +200,40 @@ function placeModel(asset: ModelAsset, choice: ModelChoice, points: LngLat[], at
   const s = f.scale * size;
   const turn = asset.anchor ? 0 : Math.atan2(target.longAxis[1], target.longAxis[0]) - Math.atan2(model.longAxis[1], model.longAxis[0]) + (choice.turns * Math.PI) / 2;
   const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
-  // Standing on the lowest ground under the building, like the building would.
-  const ground = points.reduce((low, p) => Math.min(low, at.elevation(p)), Infinity) * at.terrainScale;
+  // Standing on the lowest ground under it, like the building would: under the building's
+  // outline for a fitted model, under the model's own for an official one. The two can lie
+  // apart on a slope (a garden house's model given to the house above it): on the house's
+  // ground, the model hovered above the terrain.
+  let under = points;
+  if (asset.anchor) {
+    under = [];
+    const [ax, az] = target.center;
+    // Its corners, at most a few hundred of them.
+    const stride = Math.max(1, Math.floor(t.length / 3 / 256));
+    for (let i = 0; i < t.length; i += 3) {
+      if ((i / 3) % stride) continue;
+      under.push(at.frame.toLngLat([ax + (t[i] - model.center[0]) * s, az + (t[i + 2] - model.center[1]) * s]));
+    }
+  }
+  const ground = under.reduce((low, p) => Math.min(low, at.elevation(p)), Infinity) * at.terrainScale;
   const bottom = ground - (at.sink ?? 0);
   const vertical = s * at.heightScale * height;
+  // An official model is in meters: its floor's corners come a centimeter or two apart (the
+  // sheets round them here and there), so everything this close to the lowest goes down too.
+  const floor = asset.anchor ? FLOOR_M : 0;
   const out = new Float32Array(t.length);
   for (let i = 0; i < t.length; i += 3) {
     const x = (t[i] - model.center[0]) * s;
     const z = (t[i + 2] - model.center[1]) * s;
     out[i] = target.center[0] + x * cos - z * sin;
-    out[i + 1] = (t[i + 1] - minY) * vertical + (t[i + 1] === minY ? bottom : ground);
+    out[i + 1] = (t[i + 1] - minY) * vertical + (t[i + 1] - minY <= floor ? bottom : ground);
     out[i + 2] = target.center[1] + x * sin + z * cos;
   }
   return { triangles: out, ground };
 }
+
+// How far above an official model's lowest corner its floor still is (meters).
+const FLOOR_M = 0.05;
 
 // How tall the model comes out (meters) once fitted to the building's footprint, before any
 // Size or Height edit: far off the building's known height, the model likely shows more
