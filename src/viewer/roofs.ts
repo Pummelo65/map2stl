@@ -73,24 +73,70 @@ export function buildRoof(m: MeshBuilder, outer: P[], eave: number, rise: number
   // gaps that break the printable solid.
   const [ux, uz] = box.longAxis;
   const ridge = kind === 'gabled' ? box.halfL : Math.max(0, box.halfL - box.halfW);
-  const us = outer.map(([x, z]) => Math.max(-ridge, Math.min(ridge, (x - cx) * ux + (z - cz) * uz)));
-  const stops = [...new Set(us)].sort((a, b) => a - b);
-  const onRidge = (u: number) => at([cx + u * ux, cz + u * uz], eave + rise);
+  const along = outer.map(([x, z]) => Math.max(-ridge, Math.min(ridge, (x - cx) * ux + (z - cz) * uz)));
   const lower = outer.map((p) => at(p, eave));
-  for (let i = 0; i < outer.length; i++) {
-    const j = (i + 1) % outer.length;
-    const [ui, uj] = [us[i], us[j]];
-    // Ridge points from this side's end (uj) back to its start (ui).
-    const chain = stops.filter((u) => u >= Math.min(ui, uj) && u <= Math.max(ui, uj));
-    if (uj < ui) chain.reverse();
-    if (chain.length < 2) {
-      // Both corners rise to the same ridge point: a gable end (vertical) or a hip triangle.
-      m.tri(lower[i], lower[j], onRidge(uj), color);
-      continue;
+  const atRidge = (u: number): Vec3 => at([cx + u * ux, cz + u * uz], eave + rise);
+  // Where the outline isn't a rectangle (a notch, a corner off the ridge's line), the corners'
+  // places along the ridge don't run one way round the eaves, and the fans through the ridge
+  // points land three deep on a short piece of it: an edge four faces share. So the roof is
+  // checked (a disk: the eaves gone round once, every other edge twice), and while it isn't
+  // one, the two nearest ridge points are made one. An outline too irregular for a ridge at
+  // all gets a pyramid, which closes over any outline.
+  let stops = [...new Set(along)].sort((x, z) => x - z);
+  for (;;) {
+    const faces: Vec3[][] = [];
+    for (let i = 0; i < outer.length; i++) {
+      const j = (i + 1) % outer.length;
+      const [ui, uj] = [along[i], along[j]];
+      // Ridge points from this side's end (uj) back to its start (ui).
+      const chain = stops.filter((u) => u >= Math.min(ui, uj) && u <= Math.max(ui, uj));
+      if (uj < ui) chain.reverse();
+      if (chain.length < 2) {
+        // Both corners rise to the same ridge point: a gable end (vertical) or a hip triangle.
+        faces.push([lower[i], lower[j], atRidge(uj)]);
+        continue;
+      }
+      faces.push([lower[i], lower[j], atRidge(chain[chain.length - 1])]);
+      for (let k = chain.length - 1; k > 0; k--) faces.push([lower[i], atRidge(chain[k]), atRidge(chain[k - 1])]);
     }
-    m.tri(lower[i], lower[j], onRidge(chain[chain.length - 1]), color);
-    for (let k = chain.length - 1; k > 0; k--) m.tri(lower[i], onRidge(chain[k]), onRidge(chain[k - 1]), color);
+    if (disk(faces, lower)) {
+      for (const [a, b, c] of faces) m.tri(a, b, c, color);
+      return true;
+    }
+    if (stops.length < 2) {
+      strip(m, lower, outer.map(() => at(box.center, eave + rise)), color);
+      return true;
+    }
+    // The two nearest ridge points made one, at their middle; the corners that rose to either
+    // rise to it.
+    let k = 1;
+    for (let q = 2; q < stops.length; q++) if (stops[q] - stops[q - 1] < stops[k] - stops[k - 1]) k = q;
+    const [lo, hi] = [stops[k - 1], stops[k]];
+    const mid = (lo + hi) / 2;
+    stops = [...new Set(stops.map((u) => (u === lo || u === hi ? mid : u)))];
+    for (let i = 0; i < along.length; i++) if (along[i] === lo || along[i] === hi) along[i] = mid;
   }
+}
+
+// Whether faces tile a disk over `ring`: each edge of the ring gone over once, from one of its
+// corners to the next, and every other edge twice, each way once.
+function disk(faces: Vec3[][], ring: Vec3[]): boolean {
+  const key = (p: Vec3) => p.join(',');
+  const count = new Map<string, number>();
+  for (const f of faces) {
+    for (let e = 0; e < 3; e++) {
+      const k = key(f[e]) + '>' + key(f[(e + 1) % 3]);
+      count.set(k, (count.get(k) ?? 0) + 1);
+    }
+  }
+  const of = (a: string, b: string) => count.get(a + '>' + b) ?? 0;
+  const rim = new Set<string>();
+  for (let i = 0; i < ring.length; i++) {
+    const [a, b] = [key(ring[i]), key(ring[(i + 1) % ring.length])];
+    rim.add(a + '>' + b);
+    if (of(a, b) !== 1 || of(b, a) !== 0) return false;
+  }
+  for (const edge of count.keys()) if (!rim.has(edge) && of(edge.slice(edge.indexOf('>') + 1), edge.slice(0, edge.indexOf('>'))) !== 1) return false;
   return true;
 }
 
