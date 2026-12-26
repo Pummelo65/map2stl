@@ -9,7 +9,7 @@ import { applyEdits, editedTrees, type Edits } from './edits';
 import type { Wasm } from './merge';
 import { boatInside, mooredBoats } from './boats';
 import { buildCanopy, canopySolid } from './forest';
-import { buildGroundSolids, type GroundSolids } from './print-ground';
+import { buildGroundSolids, OVERLAP_MM, type GroundSolids } from './print-ground';
 import polygonClipping, { type Polygon as PcPolygon } from 'polygon-clipping';
 import { pointInRing, type LngLat } from './geo';
 import { JOINT, jointsOf, keyFootprint, pieceAt, piecesOf, pocketFootprint, tabFootprint, type Piece, type PieceSpec, type Pt } from './pieces';
@@ -64,7 +64,7 @@ export interface PrintModel {
 
 // Objects standing on the ground reach this far into it, so no gap opens on slopes.
 const SINK_M = 1;
-const TERRAIN = 'Terrain';
+export const TERRAIN = 'Terrain';
 
 // `wasm`: manifold-3d, loaded (see loadManifold).
 export function buildPrintModel(
@@ -111,7 +111,10 @@ export function buildPrintPieces(
   const [minPX, maxPX] = [Math.min(...outline.map((p) => p[0])), Math.max(...outline.map((p) => p[0]))];
   const [minPY, maxPY] = [Math.min(...outline.map((p) => p[1])), Math.max(...outline.map((p) => p[1]))];
   const extent = Math.max(maxPX - minPX, maxPY - minPY);
-  const mmPerUnit = options.sizeMm / extent;
+  // The ground's rim reaches OVERLAP_MM past the shape (print-ground.ts): the size asked for
+  // is measured over the rim, so the print comes out that long.
+  let mmPerUnit = options.sizeMm / extent;
+  mmPerUnit = options.sizeMm / (extent + (2 * OVERLAP_MM) / mmPerUnit);
   const at = { ...placement, sink: SINK_M, minWidth: options.minFeatureMm / mmPerUnit };
   const cx = (minPX + maxPX) / 2;
   const cy = (minPY + maxPY) / 2;
@@ -177,7 +180,7 @@ export function buildPrintPieces(
   // into it in steps of the thinnest detail; the plain tile where there's nothing to carve.
   // Edited: deleted streets and areas gone, widened ones wider, retyped areas moved.
   const groundOf = (r: LngLat[], f: (x: number) => number, solid: string, raise?: number) => {
-    const g = buildGroundSolids(wasm, editedOsm, data.terrain, r, frame, groundHeight, show, at.minWidth, baseDepth, (x, label) => progress(f(x), label));
+    const g = buildGroundSolids(wasm, editedOsm, data.terrain, r, frame, groundHeight, show, at.minWidth, baseDepth, OVERLAP_MM / mmPerUnit, (x, label) => progress(f(x), label));
     const tile = g.terrain ? null : buildTerrain(data.terrain, r, frame, bounds, groundHeight, baseDepth);
     const base = g.terrain?.baseY ?? tile!.baseY;
     const terrain: Piece_[] = tile ? [{ geometry: tile.top, base, raise, solid }, { geometry: tile.sides, base, raise, solid }] : [{ geometry: flat(g.terrain!.positions), base, raise, solid }];

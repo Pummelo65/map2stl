@@ -61,6 +61,14 @@ const TIDY = 0.2;
 // triangles would otherwise reach across blocks and be cut at every cell they cross.
 const TILE_CELLS = 8;
 
+// How far, in print millimeters, the ground's rim reaches past the selection and a stepped
+// fill (a street, water) into the ground beside its groove. Solids that only touch, face to
+// face in one plane, are the one thing the union (merge.ts) now and then gets wrong: left
+// standing in the groove's wall, a fill's side wall made edges four faces share, which
+// slicers report as non-manifold. A fill reaching into the ground, and a rim past everything
+// cut off at the selection's edge, overlap instead: nothing a nozzle could show.
+export const OVERLAP_MM = 0.02;
+
 export function buildGroundSolids(
   wasm: Wasm,
   osm: OsmData,
@@ -72,6 +80,9 @@ export function buildGroundSolids(
   // Thinnest detail, in scene units: the step height and the narrowest line.
   stepUnits: number,
   baseDepth: number,
+  // How far the ground's rim reaches past the outline, and a stepped fill into the ground
+  // beside its groove (OVERLAP_MM, in scene units).
+  overlap: number,
   // Hears how far along it is (0 to 1) and what it's doing.
   progress: (fraction: number, label: string) => void = () => {},
 ): GroundSolids {
@@ -93,6 +104,13 @@ export function buildGroundSolids(
   const made: CS[] = [];
   const keep = (cs: CS) => (made.push(cs), cs);
   const selection = keep(new CrossSection([ring.map(px)], 'EvenOdd'));
+  // The selection grown twice over, in grid pixels: shapes are cut to this, not to the
+  // selection itself, where they reach its edge. The ground's rim (carvedByBooleans) reaches
+  // `overlap` past the selection; a shape ending at the selection would leave a sliver of
+  // rim standing in its groove, and one ending at the rim's own wall would lie in that wall's
+  // plane. Ending past it, the fill covers the rim there and stands a hair outside it.
+  const past = overlap / metersPerPx;
+  const rim = keep(keep(selection.offset(past, 'Miter')).offset(past, 'Miter'));
 
   const areas = (list: Polygon[]): CS[] =>
     list.map((a) => keep(new CrossSection([a.outer.map(px), ...a.holes.map((h) => h.map(px))], 'EvenOdd')));
@@ -106,7 +124,7 @@ export function buildGroundSolids(
     });
     return contours.length ? [keep(new CrossSection(contours, 'Positive'))] : [];
   };
-  // Union, cut to the selection, minus what's already taken; specks too small to print go.
+  // Union, cut to the rim (`rim`), minus what's already taken; specks too small to print go.
   // Null for nothing (manifold-3d won't make an empty shape from no contours).
   let taken: CS | null = null;
   const claim = (parts: CS[]): CS | null => {
@@ -115,7 +133,7 @@ export function buildGroundSolids(
     // layer's: the two never overlap.
     const e = minWidthPx * TIDY;
     const tidy = keep(keep(keep(keep(CrossSection.union(parts)).offset(e, 'Miter')).offset(-2 * e, 'Miter')).offset(e, 'Miter'));
-    let shape = keep(keep(CrossSection.intersection(tidy, selection)).simplify(minWidthPx * SIMPLIFY));
+    let shape = keep(keep(CrossSection.intersection(tidy, rim)).simplify(minWidthPx * SIMPLIFY));
     if (taken) shape = keep(CrossSection.difference(shape, taken));
     const pieces = shape.decompose().map(keep).filter((p) => p.area() >= minWidthPx * minWidthPx);
     if (!pieces.length) return null;
@@ -136,31 +154,43 @@ export function buildGroundSolids(
   const tiles = (cs: CS | null) => (cs ? tiled(cs, grid, keep) : []);
 
   // Each kind's fill: from its depth down to a step below its carve, so it overlaps the
-  // terrain under it instead of merely touching it.
+  // terrain under it instead of merely touching it. A stepped one (a street, water) also
+  // reaches `overlap` into the ground beside its groove, cut to the rim again.
   const step = stepUnits;
   const fill = (polys: Poly[], depth: number) => drapedSolids(ctx, polys, -depth * step, -(depth + 2) * step);
-  progress(0.2, 'Laying the streets');
+  const into = (cs: CS | null) => (cs ? tiled(keep(keep(cs.offset(past, 'Miter')).intersect(rim)), grid, keep) : []);
   const shapes = { water: tiles(water), streets: tiles(roads), squares: tiles(paved), sand: tiles(sand), rock: tiles(rock), parks: tiles(parks) };
-  const streets = fill(shapes.streets, DEPTH.streets);
+  // A flush fill's groove, cut a hair inside the fill's outline (a stepped fill reaches into
+  // the ground beside its groove instead): the fill's wall then runs through the ground next
+  // to the groove, not in the groove's wall, where the union now and then left it doubled.
+  // A shape too narrow to be cut narrower is carved as it is.
+  const within = (cs: CS | null, shape: Poly[]) => {
+    if (!cs) return shape;
+    const narrower = tiles(keep(cs.offset(-past, 'Miter')));
+    return narrower.length ? narrower : shape;
+  };
+  const grooves = { squares: within(paved, shapes.squares), sand: within(sand, shapes.sand), rock: within(rock, shapes.rock), parks: within(parks, shapes.parks) };
+  progress(0.2, 'Laying the streets');
+  const streets = fill(into(roads), DEPTH.streets);
   progress(0.55, 'Laying squares, parks and sand');
   const squares = fill(shapes.squares, DEPTH.flush);
   const sandSolids = fill(shapes.sand, DEPTH.flush);
   const rockSolids = fill(shapes.rock, DEPTH.flush);
   const parkSolids = fill(shapes.parks, DEPTH.flush);
-  const waterSolids = fill(shapes.water, DEPTH.water);
+  const waterSolids = fill(into(water), DEPTH.water);
   progress(0.7, 'Carving the terrain');
   // Carved a step below each fill's top: the fill takes that step back.
   const carves = [
     { polys: shapes.water, depth: (DEPTH.water + 1) * step },
     { polys: shapes.streets, depth: (DEPTH.streets + 1) * step },
-    { polys: shapes.squares, depth: (DEPTH.flush + 1) * step },
-    { polys: shapes.sand, depth: (DEPTH.flush + 1) * step },
-    { polys: shapes.rock, depth: (DEPTH.flush + 1) * step },
-    { polys: shapes.parks, depth: (DEPTH.flush + 1) * step },
+    { polys: grooves.squares, depth: (DEPTH.flush + 1) * step },
+    { polys: grooves.sand, depth: (DEPTH.flush + 1) * step },
+    { polys: grooves.rock, depth: (DEPTH.flush + 1) * step },
+    { polys: grooves.parks, depth: (DEPTH.flush + 1) * step },
   ];
   // By manifold-3d, carved or not (the plain tile cut by hand isn't always closed either).
   const terrain =
-    carvedByBooleans(wasm, ctx, t, ring, frame, baseDepth, carves, step) ??
+    carvedByBooleans(wasm, ctx, t, ring, frame, baseDepth, overlap, carves, step) ??
     (land
       ? carvedTerrain(
         ctx,
@@ -184,22 +214,16 @@ export function buildGroundSolids(
   return { water: waterSolids, streets, squares, parks: parkSolids, sand: sandSolids, rock: rockSolids, terrain };
 }
 
-// The terrain with the shapes carved in, by manifold-3d: the plain tile (a closed solid, its
-// outline and base exact) minus a solid for each shape, from its carve depth to above the
-// ground. Built by hand (carvedTerrain), the regions' borders don't always meet point for
-// point (one side splits a border where the other doesn't), and the terrain wasn't a closed
-// solid: a slicer could find a piece's first layer empty (Helsinki). A shape whose solid
-// manifold-3d won't take isn't carved: its fill stands on the ground instead of in it. Null
-// if the tile itself won't do (then it's built by hand).
 // The terrain with the shapes carved in, by manifold-3d, so it's a closed solid whatever the
 // shapes: a block of the terrain grid over the outline's box (the grid's own triangles on
-// top, four walls, a flat bottom: closed by construction), cut to the outline, minus a solid
-// for each shape, from its carve depth to above the ground. Built by hand (carvedTerrain, or
-// the plain tile cut along the outline), the pieces' sides and the regions' borders don't
-// always meet point for point, and a terrain that isn't a closed solid can leave a slicer
-// with an empty first layer (Helsinki in pieces). A shape whose solid manifold-3d won't take
-// isn't carved: its fill stands on the ground instead of in it. Null if it fails (then it's
-// built by hand).
+// top, four walls, a flat bottom: closed by construction), cut to the outline grown by
+// `overlap` (so nothing cut off at the outline's edge ends in a side wall's plane), minus a
+// solid for each shape, from its carve depth to above the ground. Built by hand
+// (carvedTerrain, or the plain tile cut along the outline), the pieces' sides and the
+// regions' borders don't always meet point for point, and a terrain that isn't a closed
+// solid can leave a slicer with an empty first layer (Helsinki in pieces). A shape whose
+// solid manifold-3d won't take isn't carved: its fill stands on the ground instead of in it.
+// Null if it fails (then it's built by hand).
 function carvedByBooleans(
   wasm: Wasm,
   ctx: DrapeContext,
@@ -207,6 +231,9 @@ function carvedByBooleans(
   ring: LngLat[],
   frame: LocalFrame,
   baseDepth: number,
+  // The outline, grown this far (scene units): the rim everything cut at the outline's
+  // edge ends inside, not in the side wall's plane.
+  overlap: number,
   carves: { polys: Poly[]; depth: number }[],
   step: number,
 ): { positions: number[]; baseY: number } | null {
@@ -287,10 +314,13 @@ function carvedByBooleans(
   try {
     const block = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(verts), triVerts: Uint32Array.from(tris) })));
     if (block.status() !== 'NoError') return null;
-    // The outline, raised into a prism standing on y (in x, −z, extruded, turned up).
+    // The outline, grown by `overlap`, raised into a prism standing on y (in x, −z,
+    // extruded, turned up).
     const section = new CrossSection([ring.map((p) => frame.toLocal(p)).map(([x, z]) => [x, -z] as [number, number])], 'EvenOdd');
-    const prism = keep(Manifold.extrude(section, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]));
+    const grown = section.offset(overlap, 'Miter');
     section.delete();
+    const prism = keep(Manifold.extrude(grown, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]));
+    grown.delete();
     let solid = keep(block.intersect(prism));
     // Each shape's carve: from its depth to two steps above the ground, a solid per piece.
     const cuts: InstanceType<Wasm['Manifold']>[] = [];
@@ -305,8 +335,14 @@ function carvedByBooleans(
       }
       for (const list of byOwner.values()) {
         const p = new Float32Array(list.length * 9);
+        // Wound outward (a positive volume): wound the other way, a cut adds instead.
+        let volume = 0;
+        for (const tri of list) {
+          const [a, b, c] = [0, 3, 6].map((x) => [sol.positions[tri * 9 + x], sol.positions[tri * 9 + x + 1], sol.positions[tri * 9 + x + 2]]);
+          volume += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
         list.forEach((tri, k) => {
-          for (let j = 0; j < 9; j++) p[k * 9 + j] = sol.positions[tri * 9 + j];
+          for (let j = 0; j < 9; j++) p[k * 9 + j] = sol.positions[tri * 9 + (volume < 0 && j >= 3 && j < 6 ? j + 3 : volume < 0 && j >= 6 ? j - 3 : j)];
         });
         try {
           const mesh = new Mesh({ numProp: 3, vertProperties: p, triVerts: Uint32Array.from({ length: p.length / 3 }, (_, i) => i) });
