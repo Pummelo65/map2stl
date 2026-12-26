@@ -237,7 +237,7 @@ export interface Solids {
 export function drapedSolids(ctx: DrapeContext, polys: Poly[], top: Offset, bottom: Offset, firstOwner = 0): Solids & { count: number } {
   const positions: number[] = [];
   const owners: number[] = [];
-  const s = new Surface(drapeFaces(ctx, polys));
+  const s = new Surface(drapeFaces(ctx, unpinch(polys)));
   const piece = s.components();
   const hi = s.points.map((p) => ctx.scene(p, top));
   const lo = s.points.map((p) => ctx.scene(p, bottom));
@@ -255,6 +255,66 @@ export function drapedSolids(ctx: DrapeContext, polys: Poly[], top: Offset, bott
     tri(hi[q], lo[p], lo[q], piece[p]);
   }
   return { positions, owners, count: piece.reduce((n, p) => Math.max(n, p + 1), 0) };
+}
+
+// How far (grid pixels) the second visit of a ring to one of its points is moved out of the
+// ring (unpinch): a fiftieth of the thinnest printable line, and twenty snap cells (SNAP).
+const UNPINCH = 2e-2;
+
+// A ring that comes back to a point it already passed, or stops on a point another ring
+// passes without sharing an edge with it there (two parts of a shape meeting in a point,
+// which the tracing of overlapping map data leaves now and then), isn't simple.
+// Triangulated as if it were, triangles lie over others, and the walls of both parts end on
+// one edge, four faces on it: no solid, and manifold-3d refuses the whole shape. So at such
+// a point every ring through it is moved a hair out of itself: the parts then overlap by
+// twice that, far too little to print, and the shape is a solid. Rings that share an edge
+// there (a tile's two sides of a seam) are left alone: their points must stay the same for
+// the tiles to join. Which rings go through a point doesn't depend on their order, so a fill
+// and its carve (carvedByBooleans), made from the same shape in two different cut-ups, agree.
+function unpinch(polys: Poly[]): Poly[] {
+  const rings: Pair[][] = polys.flatMap((poly) => [poly.outer, ...poly.holes]);
+  const beside = (ri: number, i: number) => [rings[ri][(i + rings[ri].length - 1) % rings[ri].length], rings[ri][(i + 1) % rings[ri].length]].map((p) => p.join(','));
+  // Every visit to a point: the ring, and where in it.
+  const visits = new Map<string, [number, number][]>();
+  rings.forEach((r, ri) => r.forEach((p, i) => {
+    const list = visits.get(p.join(','));
+    if (list) list.push([ri, i]);
+    else visits.set(p.join(','), [[ri, i]]);
+  }));
+  // The visits to move, by ring and place.
+  const move = new Set<string>();
+  for (const list of visits.values()) {
+    // Whether another ring goes on from here to the same point: joined, not pinched.
+    const joined = list.map(([ri, i]) => {
+      const own = beside(ri, i);
+      return list.some(([rj, j]) => rj !== ri && beside(rj, j).some((p) => own.includes(p)));
+    });
+    if (list.length - joined.filter(Boolean).length < 2) continue;
+    list.forEach(([ri, i], k) => {
+      if (!joined[k]) move.add(`${ri},${i}`);
+    });
+  }
+  const ring = (r: Pair[], ri: number): Pair[] => {
+    let area = 0;
+    for (let i = 0; i < r.length; i++) {
+      const [a, b] = [r[i], r[(i + 1) % r.length]];
+      area += a[0] * b[1] - b[0] * a[1];
+    }
+    // Which side of its way round a ring keeps its inside on: the left for a positive ring.
+    const inside = area > 0 ? 1 : -1;
+    return r.map((p, i) => {
+      if (!move.has(`${ri},${i}`)) return p;
+      const a = r[(i + r.length - 1) % r.length];
+      const b = r[(i + 1) % r.length];
+      const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+      const len = Math.hypot(dx, dy);
+      if (len < 4 * UNPINCH) return [p[0] + UNPINCH, p[1]];
+      // Out of the ring: to the right of the way round for a positive ring.
+      return [p[0] + (inside * dy * UNPINCH) / len, p[1] - (inside * dx * UNPINCH) / len];
+    });
+  };
+  let ri = 0;
+  return polys.map((poly) => ({ outer: ring(poly.outer, ri++), holes: poly.holes.map((h) => ring(h, ri++)) }));
 }
 
 // The terrain tile with shapes carved in, each region at its own depth below the terrain
