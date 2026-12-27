@@ -131,7 +131,7 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/shells.ts` | Triangles seen as a surface: the shells they form, and `mend`, which makes closed solids of what it can (duplicates out, open rims patched, sheets dropped) |
 | `src/merge.ts` | Unites the solids into one watertight solid per part (manifold-3d); what can't be made solid is left out and counted |
 | `src/export-files.ts` | Binary STL and colored 3MF, with the OpenStreetMap credit |
-| `src/viewer/roofs.ts` | Roof shapes from `roof:shape`, each checked to close over its outline |
+| `src/viewer/roofs.ts` | Roof shapes from `roof:shape`, each checked to close over its outline and to hang nowhere outside it (a roof that would start in mid-air is declined, and the flat top is drawn instead) |
 | `src/viewer/gltf.ts` | The 3D view as GLB / glTF: relief baked into the texture, trees as one mesh |
 | `src/bug-report.ts` | The "?" bug report: message, context, screenshot, recent errors; posted to the function, or zipped |
 | `functions/api/bug-report.ts` | Cloudflare Pages Function: turns a report into a GitHub issue (files on the `bug-reports` branch) |

@@ -46,9 +46,11 @@ export interface Placement {
   terrainScale: number;
   heightScale: number;
   // Export only: how far objects standing on the ground reach below it (so no gap opens on a
-  // slope between a building's flat base and the terrain), and the thinnest printable width.
+  // slope between a building's flat base and the terrain), the thinnest printable width, and
+  // the export's scale (millimeters per meter), which a roof's tolerance is measured in.
   sink?: number;
   minWidth?: number;
+  mmPerUnit?: number;
 }
 
 type P = [number, number];
@@ -88,7 +90,7 @@ export function buildBuildings(buildings: Building[], at: Placement): PickableMe
     for (const h of holes) walls(m, h, bottom, eave, wall, true);
     // Closed underneath too: every object is a solid for printing.
     flatCap(m, outer, holes, bottom, wall, 'down');
-    if (!buildRoof(m, outer, eave, rise, shape, roof, wall)) {
+    if (!buildRoof(m, outer, eave, rise, shape, roof, wall, at.mmPerUnit)) {
       flatCap(m, outer, holes, base + total, roof);
       // The rise was meant for a roof this footprint can't take: walls go all the way up.
       if (rise > 0) {

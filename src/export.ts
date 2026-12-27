@@ -115,7 +115,7 @@ export function buildPrintPieces(
   // is measured over the rim, so the print comes out that long.
   let mmPerUnit = options.sizeMm / extent;
   mmPerUnit = options.sizeMm / (extent + (2 * OVERLAP_MM) / mmPerUnit);
-  const at = { ...placement, sink: SINK_M, minWidth: options.minFeatureMm / mmPerUnit };
+  const at = { ...placement, sink: SINK_M, minWidth: options.minFeatureMm / mmPerUnit, mmPerUnit };
   const cx = (minPX + maxPX) / 2;
   const cy = (minPY + maxPY) / 2;
   // Print millimeters back to the map (plan() is its own inverse).
