@@ -203,14 +203,17 @@ function building(records: Part[][], zone: number, toPlane: (p: LngLat) => LngLa
   if (!kept.length) return null;
   meetEdges(kept, at);
 
-  // The bodies: faces joined by a corner.
+  // The bodies: faces joined by an edge. Surfaces of one solid meet along edges; a face that
+  // only touches the rest at corners (a sliver a few centimeters wide whose edges match
+  // nothing) is no part of any body, and drops out as the scrap it is.
   const parent = kept.map((_, i) => i);
   const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
   const facesAt = new Map<number, number[]>();
   kept.forEach((f, i) => {
-    for (const c of [f.outer, ...f.holes].flat()) {
-      for (const j of facesAt.get(c) ?? []) parent[root(j)] = root(i);
-      facesAt.set(c, [...(facesAt.get(c) ?? []), i]);
+    for (const [a, b] of edges(f)) {
+      const k = edgeKey(a, b);
+      for (const j of facesAt.get(k) ?? []) parent[root(j)] = root(i);
+      facesAt.set(k, [...(facesAt.get(k) ?? []), i]);
     }
   });
   const bodies = new Map<number, number[]>();
