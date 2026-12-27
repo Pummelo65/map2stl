@@ -7,6 +7,7 @@ import type { AreaData, Layer } from './area-data';
 import { clipObjects } from './clip';
 import { applyEdits, editedTrees, type Edits } from './edits';
 import type { Wasm } from './merge';
+import { TERRAIN } from './part-names';
 import { boatInside, mooredBoats } from './boats';
 import { buildCanopy, canopySolid } from './forest';
 import { buildGroundSolids, OVERLAP_MM, type GroundSolids } from './print-ground';
@@ -64,7 +65,7 @@ export interface PrintModel {
 
 // Objects standing on the ground reach this far into it, so no gap opens on slopes.
 const SINK_M = 1;
-export const TERRAIN = 'Terrain';
+export { TERRAIN };
 
 // `wasm`: manifold-3d, loaded (see loadManifold).
 export function buildPrintModel(

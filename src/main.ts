@@ -2316,16 +2316,23 @@ async function downloadModel() {
     const merged = leftOut ? ` · ${leftOut.toLocaleString()} ${leftOut === 1 ? 'piece could' : 'pieces could'} not be made solid, and ${leftOut === 1 ? 'is' : 'are'} not in the file` : '';
     const pinched = result.pinched ?? 0;
     const touching = pinched ? ` · ${pinched.toLocaleString()} ${pinched === 1 ? 'edge is' : 'edges are'} shared by four faces, where two parts of the model touch` : '';
-    const hovering = result.hovering ?? 0;
-    // The slicer's "floating regions" is this: a part that the data has hovering, with nothing printed under it.
-    const aloft = hovering ? ` · ${hovering.toLocaleString()} ${hovering === 1 ? 'piece hovers' : 'pieces hover'} above the ground, as the data has ${hovering === 1 ? 'it' : 'them'}: nothing is printed under ${hovering === 1 ? 'it' : 'them'} (a slicer asks for support ${hovering === 1 ? 'there' : 'under them'})` : '';
+    // Pieces the data has hovering are settled, never kept floating: the small ones (they fit
+    // in a 10 by 10 millimeter square) floating more than a millimeter and the ones 15
+    // millimeters or more up are left out; the rest stand on pillars the file adds under them.
+    const droppedSmall = result.droppedSmall ?? 0;
+    const small = droppedSmall ? ` · ${droppedSmall.toLocaleString()} small ${droppedSmall === 1 ? 'piece hovers' : 'pieces hover'} more than a millimeter over the ground, as the data has ${droppedSmall === 1 ? 'it' : 'them'}, and ${droppedSmall === 1 ? 'is' : 'are'} not in the file` : '';
+    const droppedHigh = result.droppedHigh ?? 0;
+    const high = droppedHigh ? ` · ${droppedHigh.toLocaleString()} ${droppedHigh === 1 ? 'piece hovers' : 'pieces hover'} 15 millimeters or more above the ground, as the data has ${droppedHigh === 1 ? 'it' : 'them'}, and ${droppedHigh === 1 ? 'is' : 'are'} not in the file` : '';
+    const pillarPieces = result.pillarPieces ?? 0;
+    const pillarPosts = result.pillarPosts ?? 0;
+    const pillars = pillarPieces ? ` · ${pillarPieces.toLocaleString()} ${pillarPieces === 1 ? 'piece hovers' : 'pieces hover'} and ${pillarPieces === 1 ? 'stands' : 'stand'} on ${pillarPosts.toLocaleString()} ${pillarPosts === 1 ? 'pillar' : 'pillars'} the file adds under ${pillarPieces === 1 ? 'it' : 'them'}` : '';
     const [x, y, z] = result.model.sizeMm.map((v) => Math.round(v));
     const triangles = result.model.triangleCount;
     // Joining overlapping objects cuts new edges where they meet.
     const more = triangles > previewTriangles ? ` (more than the preview's ${previewTriangles.toLocaleString()}: joining touching objects adds edges where they meet)` : '';
     const credits = result.credits?.length ? ` and ${result.credits.join('; ')}` : '';
     const pieces = result.pieces ? ` · ${result.pieces} pieces${format === 'stl' ? ', an STL each' : ', an object each'}` : '';
-    status.textContent = `${x} × ${y} × ${z} mm${pieces} · ${triangles.toLocaleString()} triangles${more} · ${formatBytes(file.size)}${merged}${touching}${aloft}. Credit "© OpenStreetMap contributors"${credits} when you share it.`;
+    status.textContent = `${x} × ${y} × ${z} mm${pieces} · ${triangles.toLocaleString()} triangles${more} · ${formatBytes(file.size)}${merged}${touching}${small}${high}${pillars}. Credit "© OpenStreetMap contributors"${credits} when you share it.`;
   } catch (err) {
     if (!(err instanceof SettingError)) console.error('Export failed', err);
     status.textContent = failure('The export', err);

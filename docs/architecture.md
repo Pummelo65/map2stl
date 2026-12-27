@@ -129,7 +129,7 @@ search / map ──► Selection ──► fetchAreaData ──┬─► quick: 
 | `src/print-ground.ts` | Streets, water, parks, squares and sand carved into the print |
 | `src/print-worker.ts` | Builds the print preview and the files off the main thread |
 | `src/shells.ts` | Triangles seen as a surface: the shells they form, and `mend`, which makes closed solids of what it can (duplicates out, open rims patched, sheets dropped) |
-| `src/merge.ts` | Unites the solids into one watertight solid per part (manifold-3d); what can't be made solid is left out and counted |
+| `src/merge.ts` | Unites the solids into one watertight solid per part (manifold-3d); what can't be made solid is left out and counted. Pieces the data has hovering are settled: small or very high ones are left out, the rest stand on pillars the file adds under them |
 | `src/export-files.ts` | Binary STL and colored 3MF, with the OpenStreetMap credit |
 | `src/viewer/roofs.ts` | Roof shapes from `roof:shape`, each checked to close over its outline and to hang nowhere outside it (a roof that would start in mid-air is declined, and the flat top is drawn instead) |
 | `src/viewer/gltf.ts` | The 3D view as GLB / glTF: relief baked into the texture, trees as one mesh |
