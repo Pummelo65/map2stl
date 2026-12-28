@@ -5,7 +5,8 @@
 // where a point lies on it, every rim that closes is capped flat, and the triangles go to
 // manifold-3d (the library of merge.ts), which says whether they are a closed solid. What is
 // left then is measured: how thin a piece is, how far it is from the body it belongs to, and
-// a piece is joined to the body by the hull of the two. Free of three.js.
+// a piece is joined to the body by the hull of the two. A surface that won't close at all
+// stands rebuilt under its upward faces (underUpward). Free of three.js.
 
 import earcut from 'earcut';
 import type { Wasm } from './merge';
@@ -250,6 +251,60 @@ export function narrowest(shell: Shell): number {
     best = Math.min(best, hi - lo);
   }
   return best;
+}
+
+// What stands under a surface that won't close: every upward-facing triangle becomes a solid
+// standing on the surface's lowest point — the triangle on top, its sides vertical, its
+// footprint flat at the bottom. What faced down is filled in, and a wall comes from the
+// ground under the roof's edge: the result has no overhang, which is what a print wants, and
+// keeps the roofscape as published. A triangle whose footprint is thinner than a millimetre
+// is left out (it couldn't print). Null where nothing printable stands.
+// The triangles are the ones closeShell() made (wound counter-clockwise seen from outside,
+// whether or not the shell closes), `origin` the point they are relative to.
+export function underUpward(wasm: Wasm, shell: Shell, origin: Pt): Solid | null {
+  const baseZ = shell.points.reduce((m, p) => Math.min(m, p[2]), Infinity);
+  const columns: Solid[] = [];
+  for (let t = 0; t + 2 < shell.tris.length; t += 3) {
+    const [a, b, c] = [shell.points[shell.tris[t]], shell.points[shell.tris[t + 1]], shell.points[shell.tris[t + 2]]];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    // Not facing up (a wall, a ceiling): a nearly vertical face's column would be a wall of
+    // its own, nothing stands under it that the roof asked for.
+    if (n[2] <= 0.05 * Math.hypot(n[0], n[1], n[2])) continue;
+    // The footprint's narrowest width (its least altitude, to the longest side) in metres.
+    const area = Math.abs(u[0] * v[1] - u[1] * v[0]);
+    const long = Math.max(Math.hypot(u[0], u[1]), Math.hypot(v[0], v[1]), Math.hypot(c[0] - b[0], c[1] - b[1]));
+    if (!area || area / long < 0.001) continue;
+    // The column: the triangle on top as it is, its corners' footprints at the bottom, the
+    // sides vertical (wound outward with the top).
+    const column = toSolid(
+      wasm,
+      { points: [a, b, c, [a[0], a[1], baseZ], [b[0], b[1], baseZ], [c[0], c[1], baseZ]], tris: [0, 1, 2, 5, 4, 3, 0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2, 2, 5, 3, 2, 3, 0] },
+      origin,
+    );
+    if (column) columns.push(column);
+  }
+  // All united, a few hundred at a time (one union of thousands is slow). Anything failing:
+  // nothing to print, the caller gives way.
+  const BATCH = 256;
+  const batches: Solid[] = [];
+  try {
+    for (let i = 0; i < columns.length; i += BATCH) batches.push(wasm.Manifold.union(columns.slice(i, i + BATCH)));
+    columns.forEach((m) => m.delete());
+    if (!batches.length) return null;
+    const all = batches.length === 1 ? batches[0] : wasm.Manifold.union(batches);
+    if (batches.length > 1) batches.forEach((m) => m.delete());
+    if (all.isEmpty() || all.volume() <= 0) {
+      all.delete();
+      return null;
+    }
+    return all;
+  } catch {
+    columns.forEach((m) => m.delete());
+    batches.forEach((m) => m.delete());
+    return null;
+  }
 }
 
 // A closed surface to measure other things against: the nearest point on it to any point.

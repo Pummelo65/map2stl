@@ -15,12 +15,15 @@
 //   - a structure narrower than the nozzle line is left out: it couldn't print;
 //   - one within GAP_M of the body is joined to it (bridged);
 //   - one farther off floats in the air: left out;
-//   - a body that won't close makes the building give way to the simpler official model
-//     (official3d.ts: the city's LoD2 tiles, then OpenStreetMap's).
-// Measured on the three centre squares (1,278 buildings): two bodies in three close.
+//   - a body that won't close is rebuilt as what stands under its roof (underUpward in
+//     close-solids.ts: every upward face a solid standing on the body's lowest point,
+//     overhangs filled in); a building whose rebuilt body comes to nothing gives way to the
+//     simpler official model (official3d.ts: the city's LoD2 tiles, then OpenStreetMap's).
+// Measured on the three centre squares (1,278 buildings): two bodies in three close; the
+// rest stand rebuilt under their roof.
 
 import { loadManifold, type Wasm } from './merge';
-import { bridged, closeShell, narrowest, shellOf, Surface, toSolid, type Face } from './close-solids';
+import { bridged, closeShell, narrowest, shellOf, Surface, toSolid, underUpward, type Face } from './close-solids';
 import { entryRange, httpRanges, localEntry, unpack, type RangeSource } from './zip-range';
 import { lonLatToUtm, utmToLonLat } from './utm';
 import type { LngLat } from './geo';
@@ -145,13 +148,16 @@ function building(block: string, east: (x: number, y: number) => number, north: 
 }
 
 // A building as solids standing on the ground (its triangles in the plane's frame), with the
-// number of its structures left out; null where its body won't close.
+// number of its structures left out; null where not even its rebuilt body comes to anything.
 function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, nozzleM: number): { triangles: Float32Array; dropped: number } | null {
   if (!b) return null;
   const shell = closeShell(b.body);
   const origin = shell.points[0];
   if (!origin) return null;
-  const body = toSolid(wasm, shell, origin);
+  // The body as the city published it, or, where it won't close (a quarter to a third in the
+  // centre squares), what stands under its roof: the roofscape as it is, overhangs filled in.
+  // Printed, the shape is what matters, not the exact shell.
+  const body = toSolid(wasm, shell, origin) ?? underUpward(wasm, shell, origin);
   if (!body) return null;
   let dropped = 0;
   const joined: Solid[] = [];
@@ -180,8 +186,10 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
     let pieces = all.decompose();
     if (all !== body) all.delete();
     pieces.sort((x, y) => y.volume() - x.volume());
-    const base = pieces[0].boundingBox().min[1];
-    let keep = pieces.filter((p) => p.boundingBox().min[1] <= base + GROUND_M);
+    // (The up axis is the third: the pieces that stand no higher than the building's ground
+    // stand on the ground like it does.)
+    const base = pieces[0].boundingBox().min[2];
+    let keep = pieces.filter((p) => p.boundingBox().min[2] <= base + GROUND_M);
     const bridges: Solid[] = [];
     const main = new Surface(shellOf(pieces[0]));
     for (const p of pieces) {
@@ -196,7 +204,7 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
       bridges.forEach((x) => x.delete());
       pieces = all.decompose();
       all.delete();
-      const grounded = pieces.filter((p) => p.boundingBox().min[1] <= base + GROUND_M);
+      const grounded = pieces.filter((p) => p.boundingBox().min[2] <= base + GROUND_M);
       dropped += pieces.length - grounded.length;
       for (const p of pieces) if (!grounded.includes(p)) p.delete();
       keep = grounded;
