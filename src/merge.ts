@@ -157,12 +157,16 @@ interface Item {
 }
 
 // An object scaled about its own bounding box's middle, so that its farthest corner moves out
-// by GROW and a share of it more.
+// by GROW and a share of it more. The share is of the object's PLACE as well as of its number:
+// two objects that touch and sit sixteen apart in the list would otherwise grow by the same
+// amount in every try (the shuffle adds the same offset to both), and the walls they touch
+// with would stay face to face, leaving the union with edges four faces share.
 function grow(m: Solid, n: number): Solid {
   const b = m.boundingBox();
   const c: [number, number, number] = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
   const reach = Math.hypot((b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2) || GROW;
-  const k = 1 + (GROW * (1 + SHARES[n % SHARES.length] / SHARES.length)) / reach;
+  const place = (Math.round(b.min[0] * 100 + b.min[1] * 37 + b.min[2] * 7) % SHARES.length + SHARES.length) % SHARES.length;
+  const k = 1 + (GROW * (1 + SHARES[(place + n) % SHARES.length] / SHARES.length)) / reach;
   const moved = m.translate([-c[0], -c[1], -c[2]]);
   const scaled = moved.scale([k, k, k]);
   const s = scaled.translate(c);
@@ -201,6 +205,12 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
     const tri = mesh.triVerts;
     const out = new Float32Array(tri.length * 3);
     for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
+    // The union's vertices snapped onto a grid a tenth of a micrometre across: where two of
+    // its parts touch along a line, their faces meet in vertices a few float steps apart, and
+    // as exact strings those don't join — the mending would see a hair-thin crack and cap it
+    // with faces of no thickness, whose edges a slicer calls non-manifold. Snapped, the faces
+    // join; a tenth of a micrometre is far under anything a nozzle draws.
+    for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e4) / 1e4;
     united.delete();
     for (const g of made) g.delete();
     const mended = mend(corners(out));
@@ -338,6 +348,8 @@ function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float
   const tri = mesh.triVerts;
   const out = new Float32Array(tri.length * 3);
   for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
+  // The same snap of the settled union's vertices (see unite).
+  for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e4) / 1e4;
   all.delete();
   for (const q of pieces) q.delete();
   for (const q of posts) q.delete();
