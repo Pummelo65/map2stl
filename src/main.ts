@@ -1876,9 +1876,18 @@ function useOfficialModels(keys: string[], chosen?: OfficialSource) {
     const [mine, simpler] = [showing(source), showing(plain)];
     const none = keys.length - mine - simpler;
     if (error) return `${source.name} couldn't be read (${error}). ${plural(simpler, 'building')} of ${total} ${simpler === 1 ? 'uses' : 'use'} ${plain?.name ?? 'the plainer official'} models instead, ${credit}.${tiles}`;
+    // A few named buildings say more than a count: up to three, and only where each has a name.
+    const plainer = plain ? [...found].filter((k) => given.get(k)!.id.startsWith(prefix(plain))) : [];
+    const names = plainer.map((k) => data.osm.buildings.filter((b) => editKey(b) === k).map((b) => b.groupName ?? b.name).find(Boolean));
+    const plainerSaid =
+      plain && simpler && plainer.length === simpler && simpler <= 3 && names.every(Boolean)
+        ? simpler === 1
+          ? `The building ${names[0]} uses the plainer ${plain.name} model instead.`
+          : `The buildings ${names.slice(0, -1).join(', ')} and ${names.at(-1)} use the plainer ${plain.name} model instead.`
+        : simpler ? `${plural(simpler, 'building')} ${simpler === 1 ? 'uses' : 'use'} the plainer ${plain?.name ?? 'official'} model instead.` : '';
     return [
       `${mine.toLocaleString()} of ${total} buildings now show ${source.name}, ${credit}.`,
-      simpler ? `${plural(simpler, 'building')} ${simpler === 1 ? 'uses' : 'use'} the plainer ${plain?.name ?? 'official'} model instead.` : '',
+      plainerSaid,
       none > 0 ? `${plural(none, 'building')} ${none === 1 ? 'has' : 'have'} no official model and ${none === 1 ? 'stays' : 'stay'} OpenStreetMap's.` : '',
       leftOut ? `${plural(leftOut, 'roof structure')} ${leftOut === 1 ? 'was' : 'were'} left out: narrower than the nozzle line, or floating.` : '',
     ].filter(Boolean).join(' ') + tiles;
