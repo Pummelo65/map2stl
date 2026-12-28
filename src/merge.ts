@@ -179,7 +179,9 @@ function grow(m: Solid, n: number): Solid {
 // parted or not. The best of TRIES tries comes back, the first with nothing dropped or
 // pinched ending the tries.
 // `hovering` (asked for with `grounded`): solids that don't reach the ground, the plate the
-// model stands on, and aren't enclosed by one that does (a hollow left in the ground).
+// model stands on. One hanging in a hollow of the model (under an arch, in a passage) hangs
+// in the air like any other: whatever is buried in solid material the union has absorbed
+// long before, so only uncarried pieces are left to find here.
 function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float32Array; leftOut: number; pinched: number; hovering: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } {
   const { Manifold } = wasm;
   let best: { triangles: Float32Array; leftOut: number; pinched: number; hovering: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } = { triangles: new Float32Array(0), leftOut: 0, pinched: 0, hovering: 0, droppedSmall: 0, droppedHigh: 0, pillarPieces: 0, pillarPosts: 0 };
@@ -209,7 +211,7 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
       triangles: numbersOf(kept),
       leftOut: mended.left.length - whole.length,
       pinched: kept.reduce((n, shell) => n + crowdedEdges(shell), 0),
-      hovering: kept.filter((shell) => !standing.includes(shell) && !standing.some((ground) => enclosed(shell, ground))).length,
+      hovering: kept.filter((shell) => !standing.includes(shell)).length,
       droppedSmall: 0,
       droppedHigh: 0,
       pillarPieces: 0,
@@ -244,7 +246,7 @@ function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float
   const whole = mended.left.filter((shell) => !looseEdges(shell));
   const kept = [...mended.solids, ...whole];
   const standing = kept.filter((shell) => shell.some((t) => t.some((k) => +k.split(',')[2] <= BASE)));
-  const aloft = kept.filter((shell) => !standing.includes(shell) && !standing.some((ground) => enclosed(shell, ground)));
+  const aloft = kept.filter((shell) => !standing.includes(shell));
   if (!aloft.length) return null;
   // The standing model, as a solid of its own, to measure what carries each piece.
   const standingMs = standing.map((shell) => solid(wasm, outward(shell))).filter((m) => m !== null);
@@ -360,24 +362,6 @@ function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float
     pillarPieces,
     pillarPosts,
   };
-}
-
-// Whether a solid lies wholly inside another: the solid angle the other's faces subtend from
-// a corner of it comes to a full turn round.
-function enclosed(shell: Triangle[], by: Triangle[]): boolean {
-  const [px, py, pz] = shell[0][0].split(',').map(Number);
-  let turn = 0;
-  for (const t of by) {
-    const [a, b, c] = t.map((k) => {
-      const [x, y, z] = k.split(',').map(Number);
-      return [x - px, y - py, z - pz];
-    }) as [number[], number[], number[]];
-    const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    const cross = (u: number[], v: number[]) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const [la, lb, lc] = [a, b, c].map((u) => Math.hypot(...u));
-    turn += Math.atan2(dot(a, cross(b, c)), la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb);
-  }
-  return Math.abs(turn) > 2 * Math.PI;
 }
 
 // The edges of a list more than two faces are on.
