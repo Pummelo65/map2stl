@@ -9,8 +9,9 @@
 // A square is nothing a print can take as it is. Each building is a solid over its body
 // (walls, roof, ground) plus "installations" (the roof structures) that are open where they
 // meet the roof and no part of that solid. Half the bodies have holes (a structure lacking a
-// side, a face squashed flat). So every building is made a solid piece by piece
-// (close-solids.ts):
+// side, a face squashed flat). Some buildings come with no solid at all: the city stores
+// their faces in boundary surfaces (walls, roof, ground), which are read instead. So every
+// building is made a solid piece by piece (close-solids.ts):
 //   - a structure narrower than the nozzle line is left out: it couldn't print;
 //   - one within GAP_M of the body is joined to it (bridged);
 //   - one farther off floats in the air: left out;
@@ -105,9 +106,11 @@ const POS = /<gml:posList[^>]*>([^<]*)<\/gml:posList>/g;
 const SOLID = /<bldg:lod3Solid>([\s\S]*?)<\/bldg:lod3Solid>/;
 const HREF = /xlink:href="#([^"]+)"/g;
 const PART = /<bldg:outerBuildingInstallation>([\s\S]*?)<\/bldg:outerBuildingInstallation>/g;
+const SURFACES = /<bldg:lod3MultiSurface>([\s\S]*?)<\/bldg:lod3MultiSurface>/g;
 
 // A building's polygons, in metres on the plane: its body's (the faces its solid is made
-// of) and each installation's. Null where it has no solid.
+// of, or, where the city published no solid, the faces of its own boundary surfaces) and
+// each installation's. Null where it has neither.
 function building(block: string, east: (x: number, y: number) => number, north: (x: number, y: number) => number): { body: Face[]; parts: Face[][] } | null {
   const polygons = new Map<string, string>();
   for (const [, id, inner] of block.matchAll(POLY)) polygons.set(id, inner);
@@ -129,9 +132,13 @@ function building(block: string, east: (x: number, y: number) => number, north: 
     }
     return { outer: rings[0] ?? [], holes: rings.slice(1) };
   };
+  let ids: string[] = [];
   const solid = SOLID.exec(block);
-  if (!solid) return null;
-  const body = [...solid[1].matchAll(HREF)].map((m) => face(m[1])).filter((f) => f.outer.length >= 3);
+  if (solid) ids = [...solid[1].matchAll(HREF)].map((m) => m[1]);
+  // No solid: the building's own boundary surfaces (walls, roof, ground) hold its faces,
+  // each in a lod3MultiSurface of its own; an installation's surfaces are not the body's.
+  else for (const [, inner] of block.replace(PART, '').matchAll(SURFACES)) ids.push(...[...inner.matchAll(POLY)].map((m) => m[1]));
+  const body = ids.map(face).filter((f) => f.outer.length >= 3);
   if (!body.length) return null;
   const parts = [...block.matchAll(PART)].map(([, inner]) => [...inner.matchAll(POLY)].map((m) => face(m[1])).filter((f) => f.outer.length >= 3));
   return { body, parts };
