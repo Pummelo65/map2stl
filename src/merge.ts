@@ -215,15 +215,19 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
       pillarPieces: 0,
       pillarPosts: 0,
     };
-    if (attempt === 0 || r.leftOut + r.pinched < best.leftOut + best.pinched) best = r;
-    if (!r.leftOut && !r.pinched) break;
+    // An empty union is never a result: nothing printable came of the try, and taking it
+    // would write an empty file.
+    if (kept.length && (attempt === 0 || r.leftOut + r.pinched < best.leftOut + best.pinched)) best = r;
+    if (kept.length && !r.leftOut && !r.pinched) break;
   }
+  // Not one try came to anything: the merge failed, said as an error, not as an empty file.
+  if (items.length && !best.triangles.length) throw new Error('the model came out of the merge empty');
   // Only everything in one has the ground under the rest, and so hovering pieces to settle.
   if (grounded && best.hovering) {
     const settled = settleHovering(wasm, best.triangles);
     // Without a settled result (a piece the booleans won't take), the file stays as it was,
     // hovering pieces and all, and the status says so.
-    if (settled) best = { ...best, ...settled, hovering: 0 };
+    if (settled) best = { ...best, ...settled, leftOut: best.leftOut, hovering: 0 };
   }
   for (const it of items) it.solid.delete();
   return best;
@@ -232,8 +236,8 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
 // What the file does with the pieces the data has hovering: the small ones floating more than
 // a millimeter and the ones floating 15 millimeters or more high are left out; every other one
 // stands on pillars the file adds under it. The union is made again with the pillars in, and
-// read back through the same mending. Null where the union can't be made again (then nothing
-// changes).
+// read back through the same mending as any union (pinched shells kept, open ones not). Null
+// where a piece the booleans won't take stops the settle (then nothing changes).
 function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float32Array; leftOut: number; pinched: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } | null {
   const { Manifold } = wasm;
   const mended = mend(corners(triangles));
@@ -294,17 +298,30 @@ function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float
       }
     }
     if (!any) {
-      // No whole post fits: the piece's bottom cross-section, extruded down to the plate.
-      const cs = piece.slice(minZ + POST_INTO / 2);
+      // No whole post fits: the piece's bottom cross-section, extruded down to the plate. The
+      // slice is taken inside the piece (a thin one's bottom + POST_INTO would be above it, and
+      // the cross-section, empty, would poison the union): at most POST_INTO/2 up, else halfway.
+      const cs = piece.slice(Math.min(minZ + POST_INTO / 2, (minZ + Math.max(...zs)) / 2));
       const base = Manifold.extrude(cs, minZ + POST_INTO);
       cs.delete();
+      if (base.isEmpty()) {
+        // Nothing printable to stand on (the piece is thinner than anything can be sliced
+        // from): left out, like a piece too small to carry.
+        base.delete();
+        piece.delete();
+        if (x1 - x0 <= SMALL_MM && y1 - y0 <= SMALL_MM) droppedSmall++;
+        else droppedHigh++;
+        continue;
+      }
       posts.push(base);
       pillarPosts++;
     }
     pieces.push(piece);
     pillarPieces++;
   }
-  if (!ok || !pillarPieces) {
+  // A piece the booleans won't take: nothing settled, the file stays as it was. Pieces that
+  // were dropped stand dropped even where none was left to pillar.
+  if (!ok) {
     for (const p of pieces) p.delete();
     for (const p of posts) p.delete();
     for (const m of standingMs) m.delete();
@@ -325,9 +342,15 @@ function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float
   for (const q of standingMs) q.delete();
   if (carrying) carrying.delete();
   const again = mend(corners(out));
-  // Something the second union didn't close: the file stays as it was.
-  if (again.left.length) return null;
-  const kept2 = again.solids;
+  // Read back like any union: closed shells that the union left pinched along an edge are kept
+  // (counted as pinched), open ones mean the second union didn't close: the file stays as it
+  // was. An empty result is no result.
+  const whole2 = again.left.filter((shell) => !looseEdges(shell));
+  const kept2 = [...again.solids, ...whole2];
+  if (!kept2.length || whole2.length !== again.left.length) {
+    for (const m of standingMs) m.delete();
+    return null;
+  }
   return {
     triangles: numbersOf(kept2),
     leftOut: 0,
