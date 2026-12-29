@@ -1,12 +1,14 @@
-// The model's solids united into one watertight solid (per part for a 3MF, so the colors stay
-// apart), with manifold-3d (WebAssembly, loaded on the first export). Slicers merge overlaps
-// themselves; CAD tools, mesh checkers and print services want this. Only what is a closed
-// solid wound outward goes in: shells.ts makes solids of what it can of each object's
-// triangles, and what can't be made one is left out of the file, and counted (a slicer that
-// doesn't repair models would trip over it).
+// The model's solids made printable (per part for a 3MF, so the colors stay apart), with
+// manifold-3d (WebAssembly, loaded on the first export). Slicers merge overlaps themselves;
+// CAD tools, mesh checkers and print services want this. Only what is a closed solid wound
+// outward goes in: shells.ts makes solids of what it can of each object's triangles, and
+// what can't be made one is left out of the file, and counted (a slicer that doesn't repair
+// models would trip over it). The whole file (STL) is written UNWELDED: each piece as the
+// closed shell it is — the slicer unions the overlaps itself, as it unions the 3MF's parts —
+// so nothing in the file touches along an edge, and an edge four faces share cannot happen.
 
 import type { PrintModel, PrintPart } from './export';
-import { corners, looseEdges, mend, numbersOf, outward, triangles as keyed, type Triangle } from './shells';
+import { corners, looseEdges, mend, numbersOf, triangles as keyed, type Triangle } from './shells';
 import { TERRAIN } from './part-names';
 
 export interface MergeResult {
@@ -62,10 +64,10 @@ export function mergeWith(wasm: Wasm, model: PrintModel, whole: boolean, progres
     leftOut += r.leftOut;
     return r.ok.map((solid) => ({ solid, ground: part.name === TERRAIN, n: grown++ }));
   };
-  // The objects united, as a part. (Only everything in one has the ground under the rest, so
-  // only there can a piece be seen to hover.)
-  const toPart = (base: PrintPart, items: Item[], grounded: boolean): PrintPart => {
-    const r = unite(wasm, items, grounded);
+  // The objects united, as a part. (Only the 3MF unites: its parts' colors stay apart, and
+  // overlaps the slicer unions itself.)
+  const toPart = (base: PrintPart, items: Item[]): PrintPart => {
+    const r = unite(wasm, items);
     leftOut += r.leftOut;
     pinched += r.pinched;
     droppedSmall += r.droppedSmall;
@@ -85,21 +87,26 @@ export function mergeWith(wasm: Wasm, model: PrintModel, whole: boolean, progres
   };
   let parts: PrintPart[];
   if (whole) {
-    // Reading the solids is about half the work, uniting them all at once the other half.
+    // Reading the solids is most of the work; the one union left is the standing pieces',
+    // to know what hangs. Nothing is welded: each piece goes into the file as the closed
+    // shell it is, the slicer unions the overlaps itself, and an edge four faces share
+    // cannot happen.
     const all = model.parts.map((part) => {
       const r = { part, items: read(part) };
       step(part, 0.5);
       return r;
     });
-    const merged = toPart(
-      model.parts[0],
-      all.flatMap((a) => a.items),
-      true,
-    );
-    parts = [{ ...merged, name: 'Model' }];
+    const r = writeUnwelded(wasm, all.flatMap((a) => a.items));
+    leftOut += r.leftOut;
+    droppedSmall += r.droppedSmall;
+    droppedHigh += r.droppedHigh;
+    pillarPieces += r.pillarPieces;
+    pillarPosts += r.pillarPosts;
+    const ids = new Uint32Array(r.triangles.length / 9);
+    parts = [{ name: 'Model', color: model.parts[0].color, triangles: r.triangles, solids: ids, objects: ids }];
   } else {
     parts = model.parts.map((part) => {
-      const merged = toPart(part, read(part), false);
+      const merged = toPart(part, read(part));
       step(part, 1);
       return merged;
     });
@@ -130,8 +137,6 @@ const SHARES = [1, 9, 5, 13, 3, 11, 7, 15, 2, 10, 6, 14, 4, 12, 8, 16];
 // along an edge.
 const TRIES = 3;
 
-// What still counts as standing on the plate (millimeters above it).
-const BASE = 0.01;
 // A piece the data has hovering: small when it fits in a 10 × 10 millimeter square seen from
 // above, and a small one floating more than a millimeter over what carries it is left out of
 // the file (a hairline gap gets its pillar instead: dropping a small building over one was the
@@ -181,12 +186,8 @@ function grow(m: Solid, n: number): Solid {
 // what is left with no open edge is two parts of the model the union left touching along an
 // edge, too good to throw away for a few edges: kept. Such edges are counted as pinched,
 // parted or not. The best of TRIES tries comes back, the first with nothing dropped or
-// pinched ending the tries.
-// `hovering` (asked for with `grounded`): solids that don't reach the ground, the plate the
-// model stands on. One hanging in a hollow of the model (under an arch, in a passage) hangs
-// in the air like any other: whatever is buried in solid material the union has absorbed
-// long before, so only uncarried pieces are left to find here.
-function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float32Array; leftOut: number; pinched: number; hovering: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } {
+// pinched ending the tries. (The 3MF's parts only: the whole file is written unwelded.)
+function unite(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: number; pinched: number; hovering: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } {
   const { Manifold } = wasm;
   let best: { triangles: Float32Array; leftOut: number; pinched: number; hovering: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } = { triangles: new Float32Array(0), leftOut: 0, pinched: 0, hovering: 0, droppedSmall: 0, droppedHigh: 0, pillarPieces: 0, pillarPosts: 0 };
   if (!items.length) return best;
@@ -216,7 +217,9 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
     const mended = mend(corners(out));
     const whole = mended.left.filter((shell) => !looseEdges(shell));
     const kept = [...mended.solids, ...whole];
-    const standing = grounded ? kept.filter((shell) => shell.some((t) => t.some((k) => +k.split(',')[2] <= BASE))) : [];
+    // The parts never settle (only the whole file does, in writeUnwelded): nothing here
+    // is known to stand.
+    const standing: typeof kept = [];
     const r = {
       triangles: numbersOf(kept),
       leftOut: mended.left.length - whole.length,
@@ -234,146 +237,152 @@ function unite(wasm: Wasm, items: Item[], grounded: boolean): { triangles: Float
   }
   // Not one try came to anything: the merge failed, said as an error, not as an empty file.
   if (items.length && !best.triangles.length) throw new Error('the model came out of the merge empty');
-  // Only everything in one has the ground under the rest, and so hovering pieces to settle.
-  if (grounded && best.hovering) {
-    const settled = settleHovering(wasm, best.triangles);
-    // Without a settled result (a piece the booleans won't take), the file stays as it was,
-    // hovering pieces and all, and the status says so.
-    if (settled) best = { ...best, ...settled, leftOut: best.leftOut, hovering: 0 };
-  }
   for (const it of items) it.solid.delete();
   return best;
 }
 
-// What the file does with the pieces the data has hovering: the small ones floating more than
-// a millimeter and the ones floating 15 millimeters or more high are left out; every other one
-// stands on pillars the file adds under it. The union is made again with the pillars in, and
-// read back through the same mending as any union (pinched shells kept, open ones not). Null
-// where a piece the booleans won't take stops the settle (then nothing changes).
-function settleHovering(wasm: Wasm, triangles: Float32Array): { triangles: Float32Array; leftOut: number; pinched: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } | null {
+// The whole file's pieces, UNWELDED: each grown solid goes into the file as the closed shell
+// it is, and the slicer unions the overlaps itself (as it unions the 3MF's parts). Nothing
+// in the file touches along an edge, so nothing is pinched — this is the way forward the
+// welded union could never take (two pieces meeting in one edge left the file with four
+// faces on it). What hangs is settled here as in any union: measured against what stands
+// and the plate, the small and the high left out, the rest on pillars — but nothing is
+// united afterwards: the pillars stand under their pieces as shells of their own.
+function writeUnwelded(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: number; droppedSmall: number; droppedHigh: number; pillarPieces: number; pillarPosts: number } {
   const { Manifold } = wasm;
-  const mended = mend(corners(triangles));
-  const whole = mended.left.filter((shell) => !looseEdges(shell));
-  const kept = [...mended.solids, ...whole];
-  const standing = kept.filter((shell) => shell.some((t) => t.some((k) => +k.split(',')[2] <= BASE)));
-  const aloft = kept.filter((shell) => !standing.includes(shell));
-  if (!aloft.length) return null;
-  // The standing model, as a solid of its own, to measure what carries each piece.
-  const standingMs = standing.map((shell) => solid(wasm, outward(shell))).filter((m) => m !== null);
-  const carrying = standingMs.length ? Manifold.union(standingMs) : null;
-  const posts: InstanceType<Wasm['Manifold']>[] = [];
-  const pieces: InstanceType<Wasm['Manifold']>[] = [];
+  // The pieces grown as any union's were (nothing may merely touch), the ground untouched.
+  const grownList = items.map((it) => ({ ground: it.ground, grown: it.ground ? it.solid : grow(it.solid, it.n), source: it.solid }));
+  const grounds = grownList.filter((it) => it.ground).map((it) => it.grown);
+  const rest = grownList.filter((it) => !it.ground);
   let droppedSmall = 0;
   let droppedHigh = 0;
   let pillarPieces = 0;
   let pillarPosts = 0;
-  let ok = true;
-  for (const shell of aloft) {
-    const zs = shell.flat().map((k) => +k.split(',')[2]);
-    const xs = shell.flat().map((k) => +k.split(',')[0]);
-    const ys = shell.flat().map((k) => +k.split(',')[1]);
-    const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
-    const [y0, y1] = [Math.min(...ys), Math.max(...ys)];
-    const minZ = Math.min(...zs);
-    const piece = solid(wasm, outward(shell));
-    if (!piece) { ok = false; break; }
-    // The gap: the piece's underside minus what the standing model holds right under it; the
-    // plate where nothing is under it.
-    let gap = minZ;
-    if (carrying) {
-      const col = Manifold.cube([x1 - x0, y1 - y0, Math.max(minZ, 1e-4)]).translate([x0, y0, 0]);
-      const under = carrying.intersect(col);
-      if (!under.isEmpty()) gap = minZ - under.boundingBox().max[2];
-      under.delete();
-      col.delete();
+  const settled: Solid[] = [];
+  const standing: Solid[] = [];
+  const dropped = new Set<Solid>();
+  const posts: Solid[] = [];
+  if (rest.length) {
+    // What reaches the ground carries the rest: a piece standing in the ground itself, or
+    // on a piece that does. Everything else hangs, and is judged as any union's was.
+    const groundU = grounds.length ? Manifold.union(grounds) : null;
+    const aloft: Solid[] = [];
+    for (const it of rest) {
+      if (groundU && !meets(groundU, it.grown)) aloft.push(it.grown);
+      else standing.push(it.grown);
     }
-    if (gap >= HIGH_MM || (x1 - x0 <= SMALL_MM && y1 - y0 <= SMALL_MM && gap > HAIR_GAP)) {
-      if (gap >= HIGH_MM) droppedHigh++;
-      else droppedSmall++;
-      piece.delete();
-      continue;
-    }
-    // Pillars on the grid over the piece, where the whole square lies under it.
-    let any = false;
-    for (let x = x0 + PILLAR / 2; x <= x1 - PILLAR / 2 + 1e-9; x += PILLAR_STEP) {
-      for (let y = y0 + PILLAR / 2; y <= y1 - PILLAR / 2 + 1e-9; y += PILLAR_STEP) {
-        const col = Manifold.cube([PILLAR, PILLAR, Math.max(...zs)]);
-        const test = piece.intersect(col);
-        const b = test.isEmpty() ? null : test.boundingBox();
-        test.delete();
-        col.delete();
-        if (!b || b.max[0] - b.min[0] < PILLAR - 1e-6 || b.max[1] - b.min[1] < PILLAR - 1e-6) continue;
-        const post = Manifold.cube([PILLAR, PILLAR, b.min[2] + POST_INTO]).translate([x - PILLAR / 2, y - PILLAR / 2, 0]);
-        posts.push(post);
-        pillarPosts++;
-        any = true;
+    const carrying = groundU ? Manifold.union([groundU, ...standing]) : Manifold.union(standing);
+    for (const piece of aloft) {
+      const zs: number[] = [];
+      let [x0, x1, y0, y1, minZ, maxZ] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+      {
+        const mesh = piece.getMesh();
+        const p = mesh.vertProperties;
+        const n = mesh.numProp;
+        for (let i = 0; i < p.length; i += n) {
+          const [x, y, z] = [p[i], p[i + 1], p[i + 2]];
+          zs.push(z);
+          [x0, x1] = [Math.min(x0, x), Math.max(x1, x)];
+          [y0, y1] = [Math.min(y0, y), Math.max(y1, y)];
+          [minZ, maxZ] = [Math.min(minZ, z), Math.max(maxZ, z)];
+        }
       }
-    }
-    if (!any) {
-      // No whole post fits: the piece's bottom cross-section, extruded down to the plate. The
-      // slice is taken inside the piece (a thin one's bottom + POST_INTO would be above it, and
-      // the cross-section, empty, would poison the union): at most POST_INTO/2 up, else halfway.
-      const cs = piece.slice(Math.min(minZ + POST_INTO / 2, (minZ + Math.max(...zs)) / 2));
-      const base = Manifold.extrude(cs, minZ + POST_INTO);
-      cs.delete();
-      if (base.isEmpty()) {
-        // Nothing printable to stand on (the piece is thinner than anything can be sliced
-        // from): left out, like a piece too small to carry.
-        base.delete();
+      // The gap: the piece's underside minus what stands right under it; the plate where
+      // nothing does.
+      let gap = minZ;
+      {
+        const col = Manifold.cube([x1 - x0, y1 - y0, Math.max(minZ, 1e-4)]).translate([x0, y0, 0]);
+        const under = carrying.intersect(col);
+        if (!under.isEmpty()) gap = minZ - under.boundingBox().max[2];
+        under.delete();
+        col.delete();
+      }
+      if (gap >= HIGH_MM || (x1 - x0 <= SMALL_MM && y1 - y0 <= SMALL_MM && gap > HAIR_GAP)) {
+        if (gap >= HIGH_MM) droppedHigh++;
+        else droppedSmall++;
+        dropped.add(piece);
         piece.delete();
-        if (x1 - x0 <= SMALL_MM && y1 - y0 <= SMALL_MM) droppedSmall++;
-        else droppedHigh++;
         continue;
       }
-      posts.push(base);
-      pillarPosts++;
+      // Pillars on the grid over the piece, where the whole square lies under it.
+      let any = false;
+      for (let x = x0 + PILLAR / 2; x <= x1 - PILLAR / 2 + 1e-9; x += PILLAR_STEP) {
+        for (let y = y0 + PILLAR / 2; y <= y1 - PILLAR / 2 + 1e-9; y += PILLAR_STEP) {
+          const column = Manifold.cube([PILLAR, PILLAR, maxZ]);
+          const test = piece.intersect(column);
+          const b = test.isEmpty() ? null : test.boundingBox();
+          test.delete();
+          column.delete();
+          if (!b || b.max[0] - b.min[0] < PILLAR - 1e-6 || b.max[1] - b.min[1] < PILLAR - 1e-6) continue;
+          posts.push(Manifold.cube([PILLAR, PILLAR, b.min[2] + POST_INTO]).translate([x - PILLAR / 2, y - PILLAR / 2, 0]));
+          pillarPosts++;
+          any = true;
+        }
+      }
+      if (!any) {
+        // No whole post fits: the piece's bottom cross-section, extruded down to the plate.
+        // The slice is taken inside the piece (a thin one's bottom + POST_INTO would be
+        // above it, and the empty cross-section poisoned the union once).
+        const cs = piece.slice(Math.min(minZ + POST_INTO / 2, (minZ + maxZ) / 2));
+        const base = Manifold.extrude(cs, minZ + POST_INTO);
+        cs.delete();
+        if (base.isEmpty()) {
+          // Nothing printable to stand on: left out, like a piece too small to carry.
+          base.delete();
+          dropped.add(piece);
+          piece.delete();
+          if (x1 - x0 <= SMALL_MM && y1 - y0 <= SMALL_MM) droppedSmall++;
+          else droppedHigh++;
+          continue;
+        }
+        posts.push(base);
+        pillarPosts++;
+      }
+      settled.push(piece);
+      pillarPieces++;
     }
-    pieces.push(piece);
-    pillarPieces++;
+    groundU?.delete();
+    carrying.delete();
   }
-  // A piece the booleans won't take: nothing settled, the file stays as it was. Pieces that
-  // were dropped stand dropped even where none was left to pillar.
-  if (!ok) {
-    for (const p of pieces) p.delete();
-    for (const p of posts) p.delete();
-    for (const m of standingMs) m.delete();
-    if (carrying) carrying.delete();
-    return null;
-  }
-  // Everything back into one solid: the standing model, the pieces left in, the pillars.
-  const all = Manifold.union([...standingMs, ...pieces, ...posts]);
-  const mesh = all.getMesh();
-  const p = mesh.vertProperties;
-  const n = mesh.numProp;
-  const tri = mesh.triVerts;
-  const out = new Float32Array(tri.length * 3);
-  for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
-  // The same snap of the settled union's vertices (see unite).
-  for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e4) / 1e4;
-  all.delete();
-  for (const q of pieces) q.delete();
-  for (const q of posts) q.delete();
-  for (const q of standingMs) q.delete();
-  if (carrying) carrying.delete();
-  const again = mend(corners(out));
-  // Read back like any union: closed shells that the union left pinched along an edge are kept
-  // (counted as pinched), open ones mean the second union didn't close: the file stays as it
-  // was. An empty result is no result.
-  const whole2 = again.left.filter((shell) => !looseEdges(shell));
-  const kept2 = [...again.solids, ...whole2];
-  if (!kept2.length || whole2.length !== again.left.length) {
-    for (const m of standingMs) m.delete();
-    return null;
-  }
-  return {
-    triangles: numbersOf(kept2),
-    leftOut: 0,
-    pinched: kept2.reduce((n, shell) => n + crowdedEdges(shell), 0),
-    droppedSmall,
-    droppedHigh,
-    pillarPieces,
-    pillarPosts,
+  // The triangles: every shell as manifold-3d wrote it — closed, nothing snapped, nothing
+  // mended, nothing pinched, because nothing is welded to anything.
+  const out: number[] = [];
+  const shell = (m: Solid) => {
+    const mesh = m.getMesh();
+    const p = mesh.vertProperties;
+    const n = mesh.numProp;
+    for (const t of mesh.triVerts) out.push(p[t * n], p[t * n + 1], p[t * n + 2]);
   };
+  for (const it of grownList) if (it.ground) shell(it.grown);
+  for (const m of standing) shell(m);
+  for (const m of settled) shell(m);
+  for (const m of posts) shell(m);
+  // What the settle already let go (dropped) is gone; what it carried goes at the end. The
+  // ground's grown piece is its own solid.
+  const settledSet = new Set(settled);
+  for (const it of grownList) {
+    if (!it.ground && (dropped.has(it.grown) || settledSet.has(it.grown))) {
+      it.source.delete();
+      continue;
+    }
+    it.grown.delete();
+    if (!it.ground) it.source.delete();
+  }
+  for (const m of settled) m.delete();
+  for (const m of posts) m.delete();
+  if (!out.length && items.length) throw new Error('the model came out of the merge empty');
+  // (The standing pieces are not deleted with the settled ones: they went into the file as
+  // they are, and their solids leave with the items'.)
+  return { triangles: Float32Array.from(out), leftOut: 0, droppedSmall, droppedHigh, pillarPieces, pillarPosts };
+}
+
+// Whether two solids share material: a piece sunk into the ground stands; a piece with air
+// under it hangs.
+function meets(a: Solid, b: Solid): boolean {
+  const cut = a.intersect(b);
+  const empty = cut.isEmpty();
+  cut.delete();
+  return !empty;
 }
 
 // The edges of a list more than two faces are on.
