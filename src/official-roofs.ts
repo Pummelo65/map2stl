@@ -33,6 +33,14 @@ type ToPlane = (p: LngLat) => LngLat;
 
 // A structure this far from its body (metres) is joined to it; farther off it floats.
 const GAP_M = 1;
+// Points of a body this close are one point, on closing (close-solids.ts): the city's data
+// has corners that should meet a hair apart, and at a centimetre — a tenth of a millimetre
+// on a 20 cm print of a 200 m square, under any nozzle line — almost all of them meet. On
+// the three squares tried it closed 90 of 113, 403 of 568 and 895 of 1006 bodies, where
+// half a millimetre closed 87, 395 and 872. (Rounding the outlines onto a centimetre grid
+// was tried instead and closed FEWER: corners a few millimetres apart round onto opposite
+// sides of a cell border, and the hair between them grows to a centimetre.)
+const GRID_M = 0.01;
 // A piece of a body standing at most this above the body's lowest point stands on the
 // ground like the body does: the terrain carries it.
 const GROUND_M = 0.5;
@@ -148,7 +156,7 @@ function building(block: string, east: (x: number, y: number) => number, north: 
 // number of its structures left out; null where its body won't close.
 function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, nozzleM: number): { triangles: Float32Array; dropped: number } | null {
   if (!b) return null;
-  const shell = closeShell(b.body);
+  const shell = closeShell(b.body, GRID_M);
   const origin = shell.points[0];
   if (!origin) return null;
   const body = toSolid(wasm, shell, origin);
@@ -158,7 +166,7 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
   try {
     const surface = new Surface(shell);
     for (const faces of b.parts) {
-      const s = closeShell(faces);
+      const s = closeShell(faces, GRID_M);
       const piece = toSolid(wasm, s, origin);
       if (!piece) {
         dropped++;

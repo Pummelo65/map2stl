@@ -13,7 +13,7 @@ import type { Wasm } from './merge';
 type Pt = [number, number, number];
 type Solid = InstanceType<Wasm['Manifold']>;
 
-// Points closer than this are one point; a point this close to an open edge cuts it.
+// Points closer than this are one point, by default; a point this close to an open edge cuts it.
 const [WELD, CUT] = [0.0005, 0.004];
 
 // A face as published: its outer ring, wound counter-clockwise seen from outside (that alone
@@ -31,20 +31,22 @@ export interface Shell {
 }
 
 // The faces closed as well as they can be: welded, cut, capped. Whether that is a closed
-// solid, toSolid() says.
-export function closeShell(faces: Face[]): Shell {
+// solid, toSolid() says. `weld` is how close two points have to be to become one; a reader
+// whose outlines were rounded to a grid passes the grid, so the corners that should meet
+// are one point even where the data has them a hair apart.
+export function closeShell(faces: Face[], weld: number = WELD): Shell {
   const points: Pt[] = [];
   // Point numbers by cell of a grid of the weld distance, so a point finds its twin in the
   // 27 cells around even across a cell border.
   const cells = new Map<string, number[]>();
   const id = (p: Pt): number => {
-    const c = p.map((x) => Math.floor(x / WELD));
+    const c = p.map((x) => Math.floor(x / weld));
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
         for (let dz = -1; dz <= 1; dz++)
           for (const i of cells.get(`${c[0] + dx},${c[1] + dy},${c[2] + dz}`) ?? []) {
             const q = points[i];
-            if (Math.abs(q[0] - p[0]) <= WELD && Math.abs(q[1] - p[1]) <= WELD && Math.abs(q[2] - p[2]) <= WELD && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= WELD) return i;
+            if (Math.abs(q[0] - p[0]) <= weld && Math.abs(q[1] - p[1]) <= weld && Math.abs(q[2] - p[2]) <= weld && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= weld) return i;
           }
     const k = c.join(',');
     (cells.get(k) ?? cells.set(k, []).get(k)!).push(points.length);
