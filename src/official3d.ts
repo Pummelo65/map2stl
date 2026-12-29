@@ -32,9 +32,11 @@ export type Footprint = { outer: LngLat[]; holes: LngLat[][] }[];
 
 export interface OfficialJob {
   source: OfficialSource;
-  // Buildings to find models for, by edit key.
-  buildings: [string, Footprint][];
-  // The selection: models reaching past it are left out (they'd stick out of the print).
+  // Buildings to find models for, by edit key, each with its height in meters (0 where
+  // nothing says one).
+  buildings: [string, Footprint, number][];
+  // The selection: the print cuts the models to it (export.ts prisms each object), so a
+  // model reaching past the edge still shows the part inside.
   within: LngLat[];
   // Detailed roofs only: a structure narrower than this (meters: the nozzle line at the
   // print's size) is left out; and where a building turns whose roof model couldn't be made
@@ -102,11 +104,11 @@ export async function loadOfficialModels(job: OfficialJob, post: Post): Promise<
 
   // The buildings on the plane, each with its anchor (the footprint's middle, where its
   // model is placed), and the grid of squares each one's box touches.
-  const foot = buildings.map(([key, parts]) => {
+  const foot = buildings.map(([key, parts, heightM]) => {
     const rings = parts.map(({ outer, holes }) => ({ outer: outer.map(plane.toPlane), holes: holes.map((h) => h.map(plane.toPlane)) }));
     const all = parts.flatMap((p) => p.outer);
     const anchor: LngLat = [all.reduce((a, p) => a + p[0], 0) / all.length, all.reduce((a, p) => a + p[1], 0) / all.length];
-    return { key, parts, rings, box: boxOf(rings.flatMap((r) => r.outer)), anchor, at: plane.toPlane(anchor) };
+    return { key, parts, rings, box: boxOf(rings.flatMap((r) => r.outer)), anchor, at: plane.toPlane(anchor), heightM: heightM ?? 0 };
   });
   const grid = new Map<string, number[]>();
   const cells = ([x0, y0, x1, y1]: number[], each: (k: string) => void) => {
@@ -167,16 +169,14 @@ export async function loadOfficialModels(job: OfficialJob, post: Post): Promise<
     flushed = Date.now();
   };
 
-  // A model's triangles on the plane, in place: cut to the selection if it reaches past it,
-  // given to the OSM building under most of it, and put in that building's frame (x east,
-  // y up, z south, meters around its anchor).
+  // A model's triangles on the plane, in place: given to the OSM building under most of it,
+  // and put in that building's frame (x east, y up, z south, meters around its anchor). A
+  // model reaching past the selection is kept as it is: the print cuts it to the edge
+  // (export.ts), and dropping it whole took the model from every building it carried.
   const keep = (t: Float32Array, dropped = 0) => {
     const points: LngLat[] = [];
     for (let i = 0; i < t.length; i += 3) points.push([t[i], t[i + 1]]);
     const outline = convexHull(points);
-    // Wholly inside the selection: its outline is (exact for a rectangle, hexagon or circle;
-    // near enough for a free shape with a dent).
-    if (!outline.every((p) => pointInRing(p, area))) return;
     const votes = new Map<number, number>();
     const step = Math.max(1, Math.floor(points.length / VOTES));
     for (let k = 0; k < points.length; k += step) {
@@ -185,6 +185,14 @@ export async function loadOfficialModels(job: OfficialJob, post: Post): Promise<
     }
     const best = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
     if (best === undefined) return;
+    // A detailed model far shorter than its building is only a piece of it (a glass or
+    // grassed roof the city's pictures couldn't take): the building is better served by the
+    // plainer model, which has a roof of its own for it.
+    if (source.kind === 'roofs' && foot[best].heightM) {
+      let [lo, hi] = [Infinity, -Infinity];
+      for (let i = 2; i < t.length; i += 3) [lo, hi] = [Math.min(lo, t[i]), Math.max(hi, t[i])];
+      if (hi - lo < foot[best].heightM * 0.5) return;
+    }
     // Into the building's own frame: meters around its anchor (x east, y up, z south).
     const [ax, ay] = foot[best].at;
     for (let i = 0; i < t.length; i += 3) {

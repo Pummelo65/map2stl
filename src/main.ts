@@ -1796,10 +1796,10 @@ function useOfficialModels(keys: string[], chosen?: OfficialSource) {
   };
   const bar = one ? 'official-progress' : 'official-area-progress';
   const wanted = new Set(keys);
-  const footprints = new Map<string, Footprint>();
+  const footprints = new Map<string, { parts: Footprint; heightM: number }>();
   for (const b of data.osm.buildings) {
     const k = editKey(b);
-    if (wanted.has(k)) footprints.set(k, [...(footprints.get(k) ?? []), { outer: b.outer, holes: b.holes }]);
+    if (wanted.has(k)) footprints.set(k, { parts: [...(footprints.get(k)?.parts ?? []), { outer: b.outer, holes: b.holes }], heightM: b.height });
   }
   const buttons = [$<HTMLButtonElement>('object-official-one'), $<HTMLButtonElement>('object-official-all'), $<HTMLButtonElement>('official-area-use'), $<HTMLButtonElement>('official-area-roofs')];
   for (const b of buttons) b.disabled = true;
@@ -1919,7 +1919,7 @@ function useOfficialModels(keys: string[], chosen?: OfficialSource) {
     } else finish(`Couldn't read ${source.name}: ${m.message}`);
   };
   worker.onerror = (e) => finish(`Couldn't read ${source.name}: ${e.message || 'the reader stopped'}`);
-  const job: OfficialJob = { source, buildings: [...footprints], within: ring };
+  const job: OfficialJob = { source, buildings: [...footprints].map(([key, f]) => [key, f.parts, f.heightM]), within: ring };
   if (source.kind === 'roofs') {
     // The nozzle line in metres at the print's size, and the plainer model behind the roofs.
     const info = describe(data.selection);
