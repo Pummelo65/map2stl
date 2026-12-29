@@ -3,6 +3,7 @@
 // one part, so a 3MF can give each its own color; slicers merge overlapping parts.
 
 import { BufferGeometry, ConeGeometry, Float32BufferAttribute, Matrix4, ShapeUtils, Vector2 } from 'three';
+import earcut from 'earcut';
 import type { AreaData, Layer } from './area-data';
 import { clipObjects } from './clip';
 import { applyEdits, editedTrees, type Edits } from './edits';
@@ -190,30 +191,80 @@ export function buildPrintPieces(
 
   // In pieces, the 3D models (official ones, or the user's) are built once and each cut to
   // every piece it crosses (manifold-3d closes the cut face); one it won't take (not closed)
-  // goes whole to the piece holding its middle, and is counted. And single trees whose crown
-  // a cut would split are left out: a few millimeters' cone, nobody misses it.
+  // is cut in the flat instead (clipToOutline: the mender caps the open rim), and only what
+  // even that can't cut goes whole to the piece holding its middle, and is counted. And
+  // single trees whose crown a cut would split are left out: a few millimeters' cone,
+  // nobody misses it.
   const uncut = new Set<string>();
+  // A built model's triangles, each owner's (a building's) in one block.
+  const ownerPieces = (m: PickableMesh | null): { key: string; t: Float32Array }[] => {
+    if (!m) return [];
+    const pos = m.geometry.getAttribute('position');
+    const byOwner = new Map<number, number[]>();
+    for (let t = 0; t < m.owners.length; t++) byOwner.set(m.owners[t], [...(byOwner.get(m.owners[t]) ?? []), t]);
+    m.geometry.dispose();
+    return [...byOwner].map(([owner, tris]) => {
+      const t = new Float32Array(tris.length * 9);
+      tris.forEach((tri, i) => {
+        for (let v = 0; v < 3; v++) t.set([pos.getX(tri * 3 + v), pos.getY(tri * 3 + v), pos.getZ(tri * 3 + v)], i * 9 + v * 3);
+      });
+      return { key: m.keys[owner], t };
+    });
+  };
   const allModels = spec
-    ? (['buildings', 'bridges'] as const).map((which) => {
-        const m = buildModels(data.osm, edits, at, which);
-        if (!m) return [];
-        const pos = m.geometry.getAttribute('position');
-        const byOwner = new Map<number, number[]>();
-        for (let t = 0; t < m.owners.length; t++) byOwner.set(m.owners[t], [...(byOwner.get(m.owners[t]) ?? []), t]);
-        m.geometry.dispose();
-        return [...byOwner].map(([owner, tris]) => {
-          const t = new Float32Array(tris.length * 9);
-          tris.forEach((tri, i) => {
-            for (let v = 0; v < 3; v++) t.set([pos.getX(tri * 3 + v), pos.getY(tri * 3 + v), pos.getZ(tri * 3 + v)], i * 9 + v * 3);
-          });
-          return { key: m.keys[owner], t };
-        });
-      })
+    ? (['buildings', 'bridges'] as const).map((which) => ownerPieces(buildModels(data.osm, edits, at, which)))
     : [[], []];
   const toMm = (p: LngLat): Pt => {
     const [px, py] = plan(...frame.toLocal(p));
     return [(px - cx) * mmPerUnit, (py - cy) * mmPerUnit];
   };
+  // A triangle soup cut to a ring in the flat (x, z of the piece's frame; y is up): each
+  // triangle that crosses the ring is intersected with it, its new corners taking their
+  // share of its height, the pieces re-triangulated each its own way round. The cut stays
+  // open here: the mender caps open rims when the pieces are made solids. Null where
+  // nothing is left in the ring.
+  const clipToOutline = (t: Float32Array, local: Pt[]): Float32Array | null => {
+    const shape: PcPolygon = [local];
+    const out: number[] = [];
+    for (let i = 0; i < t.length; i += 9) {
+      const tri: [number, number][] = [[t[i], t[i + 2]], [t[i + 3], t[i + 5]], [t[i + 6], t[i + 8]]];
+      if (tri.every((p) => pointInRing(p, local))) {
+        for (let v = 0; v < 9; v++) out.push(t[i + v]);
+        continue;
+      }
+      // The triangle's height as a plane over (x, z): y = a + b·x + c·z, from its corners.
+      const [d, e, f, g] = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[2][0] - tri[0][0], tri[2][1] - tri[0][1]];
+      const det = d * g - e * f;
+      if (!det) continue;
+      const b = ((t[i + 1] - t[i + 4]) * g - e * (t[i + 1] - t[i + 7])) / det;
+      const c = (d * (t[i + 1] - t[i + 7]) - (t[i + 1] - t[i + 4]) * f) / det;
+      const a = t[i + 1] - b * tri[0][0] - c * tri[0][1];
+      const height = (x: number, z: number) => a + b * x + c * z;
+      // The outer ring's way round has to stay the triangle's (the holes stay opposite it):
+      // the pieces keep the triangle's normal.
+      const round = (ring: [number, number][]): [number, number][] => {
+        let twice = 0;
+        for (let k = 0; k < ring.length; k++) {
+          const [u, v] = [ring[k], ring[(k + 1) % ring.length]];
+          twice += u[0] * v[1] - v[0] * u[1];
+        }
+        return twice * det < 0 ? [...ring].reverse() : ring;
+      };
+      for (const poly of polygonClipping.intersection([tri] as unknown as PcPolygon, shape)) {
+        const flatxy: number[] = [];
+        const starts: number[] = [];
+        for (const [k, ring] of poly.entries()) {
+          if (k) starts.push(flatxy.length / 2);
+          for (const [x, z] of k ? ring : round(ring as [number, number][])) flatxy.push(x, z);
+        }
+        const cut = earcut(flatxy, starts, 2);
+        for (let k = 0; k < cut.length; k += 3)
+          for (const v of [cut[k], cut[k + 1], cut[k + 2]]) out.push(flatxy[v * 2], height(flatxy[v * 2], flatxy[v * 2 + 1]), flatxy[v * 2 + 1]);
+      }
+    }
+    return out.length ? Float32Array.from(out) : null;
+  };
+
   // The models in a piece's region: inside it whole, crossing it cut to it.
   const modelsIn = (models: { key: string; t: Float32Array }[], r: LngLat[]): Piece_ => {
     const local = r.map((p) => frame.toLocal(p));
@@ -256,11 +307,16 @@ export function buildPrintPieces(
         } catch {
           ok = false;
         }
-        // Not closed: whole, in the piece holding its middle.
+        // Not closed (an official model is a soup of triangles): cut in the flat instead,
+        // each triangle against the outline; the mender caps the open rim when the pieces
+        // are made solids. Nothing left in the ring: whole, in the piece holding its middle.
         if (!ok) {
-          uncut.add(key);
-          const n = t.length / 3;
-          tris = pointInRing([mx / n, mz / n], local) ? t : null;
+          tris = clipToOutline(t, local);
+          if (!tris) {
+            uncut.add(key);
+            const n = t.length / 3;
+            tris = pointInRing([mx / n, mz / n], local) ? t : null;
+          }
         }
       }
       if (!tris || !tris.length) continue;
@@ -287,7 +343,8 @@ export function buildPrintPieces(
     progress(share(1), 'Adding buildings and trees');
     // Models, trees: whole, in the piece holding their middle (not cut at its edge).
     const holds = (p: LngLat) => pointInRing(p, r);
-    const models = (which: 0 | 1, name: 'buildings' | 'bridges') => (spec ? modelsIn(allModels[which], r) : pick(buildModels(data.osm, edits, at, name)));
+    const models = (which: 0 | 1, name: 'buildings' | 'bridges') =>
+      spec ? modelsIn(allModels[which], r) : modelsIn(ownerPieces(buildModels(data.osm, edits, at, name)), r);
     // A single tree a cut would split: left out.
     const nearCut = (t: { at: LngLat; size: number }) => {
       const [X, Y] = toMm(t.at);
