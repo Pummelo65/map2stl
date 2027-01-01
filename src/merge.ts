@@ -206,12 +206,16 @@ function unite(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: n
     const tri = mesh.triVerts;
     const out = new Float32Array(tri.length * 3);
     for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
-    // The union's vertices snapped onto a grid a tenth of a micrometre across: where two of
-    // its parts touch along a line, their faces meet in vertices a few float steps apart, and
-    // as exact strings those don't join — the mending would see a hair-thin crack and cap it
-    // with faces of no thickness, whose edges a slicer calls non-manifold. Snapped, the faces
-    // join; a tenth of a micrometre is far under anything a nozzle draws.
-    for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e4) / 1e4;
+    // The union's vertices snapped onto the file's own grid, a thousandth of a millimetre —
+    // the three decimals every coordinate is written with. The union leaves slivers a few
+    // float steps across at the seams of the pieces it joined; at this grid their ends are one
+    // place, so the mending below sees them as the one-point triangles they print as, and
+    // welds them away while their neighbours take the edge between them. Snapped finer (a
+    // tenth of this grid once was), such a sliver keeps two corners that write the same
+    // three decimals from two vertices: a triangle without area in the file, one of the
+    // thousands the mesh checkers counted. A thousandth of a millimetre is far under
+    // anything a nozzle draws.
+    for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e3) / 1e3;
     united.delete();
     for (const g of made) g.delete();
     const mended = mend(corners(out));
