@@ -436,6 +436,40 @@ function sectors(shell: Triangle[], corner: string, skip: string): Map<number, n
   return new Map(shell.map((_, i) => [i, on.includes(i) ? root(i) : -1 - i]));
 }
 
+// A shell's flat triangles (three corners on one line, a few microns long — the hairline
+// merges and the parting moves leave them behind) made to go away: the corner between the
+// other two moves onto the nearer of them, everywhere it stands in the shell, so the faces
+// that met it there take the edge between them and the shell stays closed. Rounds end when
+// no flat triangle is left.
+export function flatten(shell: Triangle[]): Triangle[] {
+  let list = shell;
+  for (let round = 0; round < 8; round++) {
+    let any = false;
+    for (let i = 0; i < list.length; i++) {
+      const [p, q, r] = list[i].map(xyz) as [XYZ, XYZ, XYZ];
+      const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+      const v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+      const w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      // Flat to the same bound the file's grid makes worthwhile: under half a micron of
+      // area. (Twice the area is the cross's length, so the bound on its square is 1e-12.)
+      if (w[0] * w[0] + w[1] * w[1] + w[2] * w[2] > 1e-12) continue;
+      const len2 = (a: string, b: string) => { const [x, y] = [xyz(a), xyz(b)]; return (x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2 + (x[2] - y[2]) ** 2; };
+      // The corner whose sum of distances to the other two is least is the one between them.
+      const reach = [len2(list[i][0], list[i][1]) + len2(list[i][0], list[i][2]), len2(list[i][1], list[i][0]) + len2(list[i][1], list[i][2]), len2(list[i][2], list[i][0]) + len2(list[i][2], list[i][1])];
+      const mid = reach.indexOf(Math.min(...reach));
+      const ends = [0, 1, 2].filter((k) => k !== mid);
+      const to = len2(list[i][mid], list[i][ends[0]]) <= len2(list[i][mid], list[i][ends[1]]) ? list[i][ends[0]] : list[i][ends[1]];
+      const from = list[i][mid];
+      if (from === to) continue;
+      list = list.map((t) => t.map((k) => (k === from ? to : k)) as Triangle).filter((t) => t[0] !== t[1] && t[1] !== t[2] && t[0] !== t[2]);
+      any = true;
+      break;
+    }
+    if (!any) return list;
+  }
+  return list;
+}
+
 // What `mend` came to.
 export interface Mended {
   // Solids, wound outward: each shell closed, every edge on two faces but for those more than

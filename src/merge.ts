@@ -8,7 +8,7 @@
 // so nothing in the file touches along an edge, and an edge four faces share cannot happen.
 
 import type { PrintModel, PrintPart } from './export';
-import { corners, looseEdges, mend, numbersOf, triangles as keyed, type Triangle } from './shells';
+import { corners, flatten, looseEdges, mend, numbersOf, triangles as keyed, type Triangle } from './shells';
 import { TERRAIN } from './part-names';
 
 export interface MergeResult {
@@ -219,8 +219,10 @@ function unite(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: n
     united.delete();
     for (const g of made) g.delete();
     const mended = mend(corners(out));
-    const whole = mended.left.filter((shell) => !looseEdges(shell));
-    const kept = [...mended.solids, ...whole];
+    // The flat triangles the mending's own merges and moves leave behind go the way of the
+    // snapped ones: their between-corner moves onto the nearer end, the shell stays closed.
+    const whole = mended.left.filter((shell) => !looseEdges(flatten(shell)));
+    const kept = [...mended.solids.map(flatten), ...whole];
     // The parts never settle (only the whole file does, in writeUnwelded): nothing here
     // is known to stand.
     const standing: typeof kept = [];
