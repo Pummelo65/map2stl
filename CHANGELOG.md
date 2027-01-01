@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with — so its seam slivers weld away before the mending, and the flat triangles the
   mending's own moves leave behind flatten with them. The Hamburg hall test export went
   from 9,294 such triangles and 7,752 edges the checkers call tangled to 9 and 31.
+- The 3MF no longer has edges four faces share — the non-manifold edges a slicer that
+  doesn't repair refuses (21 in the Hamburg hall test export: QIDI Studio's "21
+  non-manifold edges"). They came from solids touching themselves along a line: a wall
+  standing inside a body, two floors over each other, a fin a few microns wide, in the
+  official roof models and where the union left two parts touching. Such a shell is
+  now made one solid again by manifold-3d's own simplification — a fiftieth of a
+  millimeter at most, far under anything printable — before it goes in and again after
+  the union; what can't be mended is counted. The test export went from 21 to 0.
 
 ## [1.0.2] - 2026-11-15
 

@@ -153,22 +153,11 @@ function grow(m: Solid, n: number): Solid {
   return s;
 }
 
-// The objects united, their triangles read back like any object's (shells.ts): a triangle the
-// union squashed to a line or a point goes, and so does anything that isn't a closed solid,
-// which counts as left out like a piece that never went in. What is left and open is dropped;
-// what is left with no open edge is two parts of the model the union left touching along an
-// edge, too good to throw away for a few edges: kept. Such edges are counted as pinched,
-// parted or not. The best of TRIES tries comes back, the first with nothing dropped or
-// pinched ending the tries. (The 3MF's parts only: the whole file is written unwelded.)
-// A united solid, read back the way any object's triangles are read: snapped onto the file's
-// grid, mended, flattened, and the edges four faces are on counted (the pinches that stay).
-function readUnited(united: Solid): { triangles: Float32Array; leftOut: number; pinched: number } {
-  const mesh = united.getMesh();
-  const p = mesh.vertProperties;
-  const n = mesh.numProp;
-  const tri = mesh.triVerts;
-  const out = new Float32Array(tri.length * 3);
-  for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
+// A union's triangles as the file takes them: snapped onto the file's own grid, mended,
+// flattened. With how many shells could not be made solid, and how many edges more than two
+// faces are on — over all the shells together, as a slicer counts them: two shells the union
+// left touching along an edge are as pinched as one touching itself.
+function readBack(out: Float32Array): { shells: Triangle[][]; leftOut: number; pinched: number } {
   // The union's vertices snapped onto the file's own grid, a thousandth of a millimetre —
   // the three decimals every coordinate is written with. The union leaves slivers a few
   // float steps across at the seams of the pieces it joined; at this grid their ends are one
@@ -183,14 +172,71 @@ function readUnited(united: Solid): { triangles: Float32Array; leftOut: number; 
   // The flat triangles the mending's own merges and moves leave behind go the way of the
   // snapped ones: their between-corner moves onto the nearer end, the shell stays closed.
   const whole = mended.left.filter((shell) => !looseEdges(flatten(shell)));
-  const kept = [...mended.solids.map(flatten), ...whole];
-  return {
-    triangles: numbersOf(kept),
-    leftOut: mended.left.length - whole.length,
-    pinched: kept.reduce((n, shell) => n + crowdedEdges(shell), 0),
-  };
+  const shells = [...mended.solids.map(flatten), ...whole];
+  return { shells, leftOut: mended.left.length - whole.length, pinched: crowdedEdges(shells.flat()) };
 }
 
+// A solid's triangles as manifold-3d wrote them.
+function trianglesOf(solid: Solid): Float32Array {
+  const mesh = solid.getMesh();
+  const p = mesh.vertProperties;
+  const n = mesh.numProp;
+  const tri = mesh.triVerts;
+  const out = new Float32Array(tri.length * 3);
+  for (let i = 0; i < tri.length; i++) out.set([p[tri[i] * n], p[tri[i] * n + 1], p[tri[i] * n + 2]], i * 3);
+  return out;
+}
+
+// How far (millimeters) a shell touching itself is moved to be one solid again, tried in
+// turn: a fiftieth of a millimetre first, far under anything printable and far over the noise
+// a union of near-coincident faces leaves (fins a few microns wide and millimetres tall,
+// slivers without area by the thousand); one junction yields to one of these and not to
+// another, so the cleanest result of the four is kept.
+const REGULAR = [0.02, 0.01, 0.05, 0.005];
+
+// Shells that touch themselves or each other along an edge — an edge more than two faces are
+// on: a wall standing inside a body, two floors lying over each other, a fin of no width —
+// made one solid again by manifold-3d's own simplification. Its edge collapses take the
+// needle and the sliver away and move no surface further than the tolerance; each result is
+// read back like any union. Kept only where it leaves fewer such edges than it found.
+function regularize(wasm: Wasm, shells: Triangle[][]): Triangle[][] {
+  const found = crowdedEdges(shells.flat());
+  const m = solid(wasm, shells.flat());
+  if (!m) return shells;
+  // manifold-3d takes a shell touching itself as solids that touch, and answers for it.
+  let best = shells;
+  for (const tolerance of REGULAR) {
+    let simple: Solid | null = null;
+    try {
+      const s = m.simplify(tolerance);
+      if (s.status() === 'NoError' && !s.isEmpty()) simple = s; else s.delete();
+    } catch {
+      // Without it: on to the next.
+    }
+    if (!simple) continue;
+    const r = readBack(trianglesOf(simple));
+    simple.delete();
+    if (r.shells.length && crowdedEdges(r.shells.flat()) < found && crowdedEdges(r.shells.flat()) < crowdedEdges(best.flat())) best = r.shells;
+    if (!crowdedEdges(best.flat())) break;
+  }
+  m.delete();
+  return best;
+}
+
+// A united solid, read back like any object's (readBack), its pinches regularized away.
+function readUnited(wasm: Wasm, united: Solid): { triangles: Float32Array; leftOut: number; pinched: number } {
+  const r = readBack(trianglesOf(united));
+  const shells = r.pinched ? regularize(wasm, r.shells) : r.shells;
+  return { triangles: numbersOf(shells), leftOut: r.leftOut, pinched: crowdedEdges(shells.flat()) };
+}
+
+// The objects united, their triangles read back like any object's (readBack): a triangle the
+// union squashed to a line or a point goes, and so does anything that isn't a closed solid,
+// which counts as left out like a piece that never went in. What is left and open is dropped;
+// what is left with no open edge is kept. Edges more than two faces are on, the union having
+// left two parts touching along them, are regularized where that goes, and counted as
+// pinched where it doesn't. The best of TRIES tries comes back, the first with nothing
+// dropped or pinched ending the tries.
 function unite(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: number; pinched: number } {
   const { Manifold } = wasm;
   let best: { triangles: Float32Array; leftOut: number; pinched: number } = { triangles: new Float32Array(0), leftOut: 0, pinched: 0 };
@@ -204,7 +250,7 @@ function unite(wasm: Wasm, items: Item[]): { triangles: Float32Array; leftOut: n
       return g;
     });
     const united = Manifold.union(grown);
-    const r = readUnited(united);
+    const r = readUnited(wasm, united);
     united.delete();
     for (const g of made) g.delete();
     // An empty union is never a result: nothing printable came of the try, and taking it
@@ -342,7 +388,7 @@ function settleParts(wasm: Wasm, parts: PrintPart[]): { parts: PrintPart[]; drop
     for (const [pi, kept] of keptByPart) {
       const all = Manifold.union([...kept.standing, ...kept.settled, ...kept.posts]);
       [...kept.standing, ...kept.settled, ...kept.posts].forEach((m) => m.delete());
-      const r = readUnited(all);
+      const r = readUnited(wasm, all);
       all.delete();
       const ids = new Uint32Array(r.triangles.length / 9);
       out[pi] = { ...parts[pi], triangles: r.triangles, solids: ids, objects: ids };
@@ -391,7 +437,12 @@ export function partSolids(wasm: Wasm, part: PrintPart): { ok: InstanceType<Wasm
   let leftOut = 0;
   for (const tris of bySolid.values()) {
     const mended = mend(keyed(tr, tris));
-    for (const shell of mended.solids) {
+    // A model the reader united from faces that nearly coincide touches itself along edges
+    // (a wall standing inside a body, a fin a few microns wide): made one solid first, as a
+    // union's own leftovers are (regularize), for a union of a shell with itself leaves it as
+    // it is.
+    const solids = crowdedEdges(mended.solids.flat()) ? regularize(wasm, mended.solids) : mended.solids;
+    for (const shell of solids) {
       const m = solid(wasm, shell);
       // A shell closed and wound outward is normally taken; one that isn't is left out too.
       if (m) ok.push(m);
