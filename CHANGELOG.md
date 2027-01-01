@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The download is a 3MF only: one colored part per layer, for multi-color printers — the
+  STL toggle is gone. Hovering pieces are settled in the 3MF as they were: measured
+  against what stands, the small and the high left out, the rest on pillars of their
+  part's color.
+
+### Fixed
+
+- The 3MF no longer carries thousands of triangles without area. The union snaps its
+  vertices onto the file's own grid — the three decimals the coordinates are written
+  with — so its seam slivers weld away before the mending, and the flat triangles the
+  mending's own moves leave behind flatten with them. The Hamburg hall test export went
+  from 9,294 such triangles and 7,752 edges the checkers call tangled to 9 and 31.
+
 ## [1.0.2] - 2026-11-15
 
 The footer asks for a coffee.

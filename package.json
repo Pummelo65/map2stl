@@ -3,7 +3,7 @@
   "version": "1.0.2",
   "private": true,
   "license": "MIT",
-  "description": "Pick any place on Earth and turn it into a 3D-printable model (STL / 3MF)",
+  "description": "Pick any place on Earth and turn it into a 3D-printable model (3MF)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/albertomors/map2stl.git"

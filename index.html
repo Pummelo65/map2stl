@@ -4,11 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>map2stl: 3D-printable maps of any place on Earth</title>
-    <meta name="description" content="Turn any place on Earth into a 3D-printable map: real buildings, terrain, rivers and the sea floor from open data. Edit it in 3D, export STL, 3MF or glTF, in pieces if it's bigger than your printer. Free, in your browser." />
+    <meta name="description" content="Turn any place on Earth into a 3D-printable map: real buildings, terrain, rivers and the sea floor from open data. Edit it in 3D, export 3MF or glTF, in pieces if it's bigger than your printer. Free, in your browser." />
     <link rel="canonical" href="https://map2stl.pages.dev/" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="map2stl: 3D-printable maps of any place on Earth" />
-    <meta property="og:description" content="Real buildings, terrain and the sea floor from open data. Edit in 3D, export STL, 3MF or glTF. Free, in your browser." />
+    <meta property="og:description" content="Real buildings, terrain and the sea floor from open data. Edit in 3D, export 3MF or glTF. Free, in your browser." />
     <meta property="og:url" content="https://map2stl.pages.dev/" />
     <meta property="og:image" content="https://map2stl.pages.dev/og.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -320,12 +320,8 @@
       </div>
       <!-- Only in the preview: the file is written from the model previewed. -->
       <div id="export-files" hidden>
-        <div class="format" role="group" aria-label="File format">
-          <button id="format-stl" data-format="stl" aria-pressed="true">STL</button>
-          <button id="format-3mf" data-format="3mf" aria-pressed="false">3MF</button>
-        </div>
-        <p id="format-hint" class="hint msg" style="--lines: 2"></p>
-        <button id="download" class="primary">Download STL</button>
+        <p class="hint msg" style="--lines: 2">One colored part per layer (terrain, water, streets, squares, buildings, and the rest), for multi-color printers.</p>
+        <button id="download" class="primary">Download 3MF</button>
       </div>
       <!-- The 3D view as it looks, for other 3D software: no print preview needed. -->
       <div class="scene-export">

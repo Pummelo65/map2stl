@@ -64,7 +64,7 @@ for your printer? Split it into pieces that fit your bed and snap back together.
 ### 5. Other features
 
 - **Water and the sea floor:** rivers, lakes, harbors, and the sea at its real depths.
-- **Every format you need:** STL for any slicer, multi-color 3MF for OrcaSlicer and Bambu Studio,
+- **Every format you need:** multi-color 3MF for OrcaSlicer, Bambu Studio and the rest,
   GLB and glTF for Blender, Unity and the web.
 
 ## Data sources

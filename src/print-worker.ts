@@ -6,14 +6,14 @@ import type { AreaData, Layer } from './area-data';
 import type { Edits } from './edits';
 import { buildPrintModel, buildPrintPieces, combinePieces, findThinObjects, pieceOf, type PrintModel, type PrintOptions, type ThinObjects } from './export';
 import { sourceCredits } from './credits';
-import { to3MF, to3MFPieces, toSTL, toSTLPieces } from './export-files';
+import { to3MF, to3MFPieces } from './export-files';
 import { loadManifold, mergeModel } from './merge';
 import type { PieceSpec } from './pieces';
 import { modelAssets, type ModelAsset } from './model-assets';
 import type { ViewScales } from './viewer/viewer';
 
 export interface PrintJob {
-  kind: 'preview' | 'stl' | '3mf';
+  kind: 'preview' | '3mf';
   data: AreaData;
   edits: Edits;
   scales: ViewScales;
@@ -22,7 +22,7 @@ export interface PrintJob {
   nozzleMm: number;
   // File name without extension (downloads).
   name: string;
-  // What the model holds, in words: written into the file (3MF, and the zip of STLs).
+  // What the model holds, in words: written into the file.
   description?: string;
   // The 3D models the edits use.
   models: ModelAsset[];
@@ -89,10 +89,10 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
       reply({ ok: true, model, thin }, model);
       return;
     }
-    // Overlaps united into one watertight solid (one per colored part in a 3MF): what CAD
-    // tools, mesh checkers and print services expect. The preview skips this: it looks the same.
+    // Overlaps united into one watertight solid per colored part: what CAD tools, mesh
+    // checkers and print services expect. The preview skips this: it looks the same.
     // In pieces, each piece on its own.
-    const label = job.kind === 'stl' ? 'Merging into one solid' : 'Merging each color';
+    const label = 'Merging each color';
     const credits = sourceCredits(job.data, job.models, job.visible);
     let file: Blob;
     let pieces: number | undefined;
@@ -112,7 +112,7 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
         const { col, row, keys } = list[i];
         // The keys laid out in rows for one plate, before they're merged into one solid.
         const piece = keys ? packKeys(pieceOf(model, i)) : pieceOf(model, i);
-        const m = await mergeModel(piece, job.kind === 'stl', (f) => report('merge', (i + f) / list.length, label));
+        const m = await mergeModel(piece, (f) => report('merge', (i + f) / list.length, label));
         leftOut += m.leftOut;
         pinched += m.pinched;
         droppedSmall += m.droppedSmall;
@@ -124,15 +124,15 @@ self.onmessage = async (e: MessageEvent<PrintJob>) => {
       }
       next('merge');
       report('write', 0, 'Writing the files');
-      file = job.kind === 'stl' ? toSTLPieces(done, job.description, job.name) : to3MFPieces(done, job.name, credits, job.description);
+      file = to3MFPieces(done, job.name, credits, job.description);
       pieces = done.length;
       const triangleCount = done.reduce((n, d) => n + d.model.triangleCount, 0);
       merged = { model: { ...model, parts: [], triangleCount }, leftOut, pinched, droppedSmall, droppedHigh, pillarPieces, pillarPosts };
     } else {
-      merged = await mergeModel(model, job.kind === 'stl', (f) => report('merge', f, label));
+      merged = await mergeModel(model, (f) => report('merge', f, label));
       next('merge');
       report('write', 0, 'Writing the file');
-      file = job.kind === 'stl' ? toSTL(merged.model) : to3MF(merged.model, job.name, credits, job.description);
+      file = to3MF(merged.model, job.name, credits, job.description);
     }
     // The unmerged model's size and counts are what the page reports; no need to send its
     // triangles back.

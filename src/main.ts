@@ -302,23 +302,9 @@ for (const id of ['terrain-scale', 'height-scale']) {
 }
 showScales();
 
-// Export: what's in the 3D view (edits, multipliers, visible layers), in millimeters.
-let exportFormat: 'stl' | '3mf' = 'stl';
-const FORMAT_HINTS = {
-  stl: 'One color, for any slicer: everything that touches is joined into one watertight solid.',
-  '3mf': 'One colored part per layer (terrain, rock, water, boats, streets, squares, parks, sand, buildings, bridges and structures, forests, trees), for multi-color printers.',
-};
-function showFormat() {
-  for (const f of ['stl', '3mf'] as const) $(`format-${f}`).setAttribute('aria-pressed', String(f === exportFormat));
-  $('format-hint').textContent = FORMAT_HINTS[exportFormat];
-  // In pieces, an STL per piece, in a zip; a 3MF holds them all.
-  const grid = pieceGrid();
-  $('download').textContent = grid.cols * grid.rows > 1 && exportFormat === 'stl' ? 'Download STLs (zip)' : `Download ${exportFormat.toUpperCase()}`;
-  // The preview shows what the file will print: one color for an STL, the parts' for a 3MF.
-  viewer?.setPrintMonochrome(exportFormat === 'stl');
-}
-for (const f of ['stl', '3mf'] as const) $(`format-${f}`).addEventListener('click', () => ((exportFormat = f), showFormat()));
-showFormat();
+// Export: what's in the 3D view (edits, multipliers, visible layers), in millimeters, as a
+// 3MF — one colored part per layer, for multi-color printers.
+$('download').textContent = 'Download 3MF';
 $('download').addEventListener('click', () => downloadModel());
 // Print preview: the exported model in the 3D view, rebuilt when anything it depends on changes.
 let printPreview = false;
@@ -423,7 +409,6 @@ function showPieces() {
   // Always there (its row showing and hiding would move the settings above), off for one piece.
   for (const id of ['print-joints', 'print-clearance']) $<HTMLInputElement>(id).disabled = pieces.length < 2;
   $('pieces-joints').classList.toggle('off', pieces.length < 2);
-  showFormat();
 }
 for (const id of ['print-bed-w', 'print-bed-h']) {
   $(id).addEventListener('change', () => {
@@ -1407,7 +1392,6 @@ function bugContext(): Record<string, unknown> {
       baseMm: value('print-base'),
       thinnestDetailMm: value('print-min'),
       nozzleMm: value('print-nozzle'),
-      format: exportFormat,
       // Printing in pieces: the bed, the grid (proposed or set), the joints, the slivers
       // joined, how far apart the preview shows them, and what the card says.
       pieces: {
@@ -2281,7 +2265,7 @@ async function updatePrintPreview() {
     if (previewWorker !== mine || !printPreview) return;
     previewWorker = null;
     viewer?.setExplode(Number($<HTMLInputElement>('explode').value) * 10);
-    viewer?.showPrint(result.model, result.thin, exportFormat === 'stl');
+    viewer?.showPrint(result.model, result.thin);
     $('explode-row').hidden = !result.model.pieces;
     showThinWarning(result.thin, nozzle, minFeatureMm, result.model.crownMm);
     previewed = { model: result.model, thin: result.thin, nozzle, minFeatureMm };
@@ -2314,12 +2298,10 @@ async function downloadModel() {
     button.textContent = `${label}… ${Math.round(progress * 100)}%${left}`;
   };
   try {
-    const format = exportFormat;
     // The model previewed: merged and written, not built again.
-    const { result } = await runPrintJob(format, areaData, undefined, { model: previewed.model, thin: previewed.thin.counts }, onProgress);
+    const { result } = await runPrintJob('3mf', areaData, undefined, { model: previewed.model, thin: previewed.thin.counts }, onProgress);
     const file = result.file!;
-    // In pieces, the STLs come in a zip.
-    saveFile(file, result.pieces && format === 'stl' ? 'zip' : format);
+    saveFile(file, '3mf');
     const leftOut = result.leftOut ?? 0;
     // Said plainly: they are missing from the file, and only the one who made it can tell.
     const merged = leftOut ? ` · ${leftOut.toLocaleString()} ${leftOut === 1 ? 'piece could' : 'pieces could'} not be made solid, and ${leftOut === 1 ? 'is' : 'are'} not in the file` : '';
@@ -2340,14 +2322,14 @@ async function downloadModel() {
     // Joining overlapping objects cuts new edges where they meet.
     const more = triangles > previewTriangles ? ` (more than the preview's ${previewTriangles.toLocaleString()}: joining touching objects adds edges where they meet)` : '';
     const credits = result.credits?.length ? ` and ${result.credits.join('; ')}` : '';
-    const pieces = result.pieces ? ` · ${result.pieces} pieces${format === 'stl' ? ', an STL each' : ', an object each'}` : '';
+    const pieces = result.pieces ? ` · ${result.pieces} pieces, an object each` : '';
     status.textContent = `${x} × ${y} × ${z} mm${pieces} · ${triangles.toLocaleString()} triangles${more} · ${formatBytes(file.size)}${merged}${touching}${small}${high}${pillars}. Credit "© OpenStreetMap contributors"${credits} when you share it.`;
   } catch (err) {
     if (!(err instanceof SettingError)) console.error('Export failed', err);
     status.textContent = failure('The export', err);
   } finally {
-    // Back to "Download STL/3MF".
-    showFormat();
+    // Back to "Download 3MF".
+    $('download').textContent = 'Download 3MF';
     // Settings changed meanwhile: the new preview must finish first.
     button.disabled = !previewed;
   }

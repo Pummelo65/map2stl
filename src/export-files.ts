@@ -1,51 +1,9 @@
-// File formats for the print model: binary STL (one solid, what every slicer reads) and 3MF
-// (one object made of a named, colored part per layer, for multi-color printing). Both carry the
-// OpenStreetMap credit the ODbL license requires. Printed in pieces (pieces.ts): a zip of one
-// STL per piece, or one 3MF with an object per piece.
+// File format for the print model: 3MF, one object made of a named, colored part per layer,
+// for multi-color printing. It carries the OpenStreetMap credit the ODbL license requires.
+// Printed in pieces (pieces.ts): one 3MF with an object per piece.
 
 import { strToU8, zipSync } from 'fflate';
 import type { PrintModel } from './export';
-
-const CREDIT = 'Map data (c) OpenStreetMap contributors, ODbL. Made with map2stl.';
-
-export function toSTL(model: PrintModel): Blob {
-  return new Blob([stlBytes(model)], { type: 'model/stl' });
-}
-
-// Each piece's STL, named by its row and column, in one zip. With a description, it's a text
-// file beside them: a binary STL has room for one line only (its header).
-export function toSTLPieces(pieces: { name: string; model: PrintModel }[], description = '', title = 'model'): Blob {
-  const files: Record<string, Uint8Array> = Object.fromEntries(pieces.map(({ name, model }) => [`${name}.stl`, new Uint8Array(stlBytes(model))]));
-  if (description) files[`${title}.txt`] = strToU8(description);
-  return new Blob([zipSync(files) as BlobPart], { type: 'application/zip' });
-}
-
-function stlBytes(model: PrintModel): ArrayBuffer {
-  const count = model.triangleCount;
-  const buffer = new ArrayBuffer(84 + count * 50);
-  const view = new DataView(buffer);
-  // 80-byte ASCII header. It must not start with "solid", or some readers take it for text STL.
-  const header = strToU8(CREDIT.slice(0, 80));
-  new Uint8Array(buffer, 0, 80).set(header);
-  view.setUint32(80, count, true);
-  let o = 84;
-  for (const part of model.parts) {
-    const t = part.triangles;
-    for (let i = 0; i < t.length; i += 9) {
-      // Facet normal from the winding (slicers recompute it, but some viewers use it).
-      const ux = t[i + 3] - t[i], uy = t[i + 4] - t[i + 1], uz = t[i + 5] - t[i + 2];
-      const vx = t[i + 6] - t[i], vy = t[i + 7] - t[i + 1], vz = t[i + 8] - t[i + 2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const len = Math.hypot(nx, ny, nz) || 1;
-      nx /= len; ny /= len; nz /= len;
-      for (const v of [nx, ny, nz]) { view.setFloat32(o, v, true); o += 4; }
-      for (let k = 0; k < 9; k++) { view.setFloat32(o, t[i + k], true); o += 4; }
-      view.setUint16(o, 0, true);
-      o += 2;
-    }
-  }
-  return buffer;
-}
 
 // `credits`: for 3D models used in place of buildings (their licenses ask for it).
 // `description`: what the model holds (main.ts: modelInWords), for whoever opens the file.

@@ -105,8 +105,6 @@ const PICK_SLACK_PX = 5;
 const CLICK_PX = 5;
 // Print preview: objects narrower than the nozzle.
 const THIN = new Color('#e5322d');
-// Print preview of a single-color file (STL): every part in one plain filament color.
-const MONO = new Color('#d9d3c9');
 
 // A mesh that can be clicked, with the object key under a hit.
 interface Pickable {
@@ -130,8 +128,6 @@ export class Viewer {
   private highlight = new Group();
   // The print preview: the exported model in place of the scene, while it's on.
   private print = new Group();
-  // One color for every part (an STL), or each part's own (a 3MF).
-  private printMono = false;
   // Printed in pieces: each piece's meshes and its place in the grid, and the gap between
   // pieces (mm): as shown, and where it's easing to (the export card's Explode view).
   private explode: { meshes: { mesh: Mesh; col: number; row: number; keys?: boolean }[]; grid: { cols: number; rows: number }; toScene: Matrix4; gap: number } | null = null;
@@ -293,13 +289,12 @@ export class Viewer {
     return this.data?.detail === 'full' && !this.print.children.length;
   }
 
-  // The model exactly as it will print, one color per part (or one for all: `mono`), objects
-  // narrower than the nozzle in red; null goes back to the normal view.
+  // The model exactly as it will print, one color per part, objects narrower than the nozzle
+  // in red; null goes back to the normal view.
   // In pieces (each part tagged with its piece), they're pulled apart; and the camera may go
   // under the model, to see its bottom (the joints' pockets).
-  showPrint(model: PrintModel | null, thin?: ThinObjects, mono = this.printMono) {
+  showPrint(model: PrintModel | null, thin?: ThinObjects) {
     this.dirty = true;
-    this.printMono = mono;
     disposeChildren(this.print);
     this.explode = null;
     this.controls.maxPolarAngle = model ? Math.PI : MAX_POLAR;
@@ -441,15 +436,9 @@ export class Viewer {
     return { position: this.camera.position.toArray(), target: this.controls.target.toArray() };
   }
 
-  setPrintMonochrome(mono: boolean) {
-    this.dirty = true;
-    this.printMono = mono;
-    for (const mesh of this.print.children) this.paintPrint(mesh as Mesh);
-  }
-
   private paintPrint(mesh: Mesh) {
     const { color, thinTris } = mesh.userData as { color: string; thinTris: Uint8Array | null };
-    const base = this.printMono ? MONO : new Color(color);
+    const base = new Color(color);
     const material = mesh.material as MeshLambertMaterial;
     if (!thinTris) {
       material.color.copy(base);

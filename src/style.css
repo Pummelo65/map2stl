@@ -1428,19 +1428,6 @@ button.link:disabled {
   border-color: var(--accent);
 }
 
-.format {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.format button[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
-}
-
 #export-files[hidden] {
   display: none;
 }
@@ -1465,8 +1452,4 @@ button.link:disabled {
 .scene-export .hint {
   flex: 1;
   margin: 0;
-}
-
-#format-hint {
-  margin-top: 6px;
 }
