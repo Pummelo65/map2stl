@@ -439,33 +439,43 @@ function sectors(shell: Triangle[], corner: string, skip: string): Map<number, n
 // A shell's flat triangles (three corners on one line, a few microns long — the hairline
 // merges and the parting moves leave them behind) made to go away: the corner between the
 // other two moves onto the nearer of them, everywhere it stands in the shell, so the faces
-// that met it there take the edge between them and the shell stays closed. Rounds end when
-// no flat triangle is left.
+// that met it there take the edge between them and the shell stays closed. All of a round's
+// moves are collected first, corners strung along a line folding to their far end in one go;
+// rounds end when no flat triangle is left.
 export function flatten(shell: Triangle[]): Triangle[] {
   let list = shell;
+  const cross2 = (t: Triangle): number => {
+    const [p, q, r] = t.map(xyz) as [XYZ, XYZ, XYZ];
+    const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    const v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+    const w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    return w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+  };
   for (let round = 0; round < 8; round++) {
+    const parent = new Map<string, string>();
+    const find = (k: string): string => {
+      while (parent.has(k) && parent.get(k) !== k) k = parent.get(k)!;
+      return k;
+    };
     let any = false;
-    for (let i = 0; i < list.length; i++) {
-      const [p, q, r] = list[i].map(xyz) as [XYZ, XYZ, XYZ];
-      const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-      const v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
-      const w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const t of list) {
       // Flat to the same bound the file's grid makes worthwhile: under half a micron of
       // area. (Twice the area is the cross's length, so the bound on its square is 1e-12.)
-      if (w[0] * w[0] + w[1] * w[1] + w[2] * w[2] > 1e-12) continue;
+      if (cross2(t) > 1e-12 || t[0] === t[1] || t[1] === t[2] || t[0] === t[2]) continue;
       const len2 = (a: string, b: string) => { const [x, y] = [xyz(a), xyz(b)]; return (x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2 + (x[2] - y[2]) ** 2; };
-      // The corner whose sum of distances to the other two is least is the one between them.
-      const reach = [len2(list[i][0], list[i][1]) + len2(list[i][0], list[i][2]), len2(list[i][1], list[i][0]) + len2(list[i][1], list[i][2]), len2(list[i][2], list[i][0]) + len2(list[i][2], list[i][1])];
+      // The corner whose sum of distances to the other two is least is the one between them;
+      // it goes to the nearer of them. One already folded folds the other way no further.
+      const reach = [len2(t[0], t[1]) + len2(t[0], t[2]), len2(t[1], t[0]) + len2(t[1], t[2]), len2(t[2], t[0]) + len2(t[2], t[1])];
       const mid = reach.indexOf(Math.min(...reach));
       const ends = [0, 1, 2].filter((k) => k !== mid);
-      const to = len2(list[i][mid], list[i][ends[0]]) <= len2(list[i][mid], list[i][ends[1]]) ? list[i][ends[0]] : list[i][ends[1]];
-      const from = list[i][mid];
-      if (from === to) continue;
-      list = list.map((t) => t.map((k) => (k === from ? to : k)) as Triangle).filter((t) => t[0] !== t[1] && t[1] !== t[2] && t[0] !== t[2]);
+      const to = find(len2(t[mid], t[ends[0]]) <= len2(t[mid], t[ends[1]]) ? t[ends[0]] : t[ends[1]]);
+      const from = find(t[mid]);
+      if (from === to || (parent.has(from) && find(from) !== to)) continue;
+      parent.set(from, to);
       any = true;
-      break;
     }
     if (!any) return list;
+    list = list.map((t) => t.map(find) as Triangle).filter((t) => t[0] !== t[1] && t[1] !== t[2] && t[0] !== t[2]);
   }
   return list;
 }
