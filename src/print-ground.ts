@@ -103,7 +103,7 @@ export function buildGroundSolids(
   // Everything made here is freed at the end: WebAssembly memory isn't garbage collected.
   const made: CS[] = [];
   const keep = (cs: CS) => (made.push(cs), cs);
-  const selection = keep(new CrossSection([ring.map(px)], 'EvenOdd'));
+  const selection = keep(CrossSection.evenOdd([ring.map(px)]));
   // The selection grown twice over, in grid pixels: shapes are cut to this, not to the
   // selection itself, where they reach its edge. The ground's rim (carvedByBooleans) reaches
   // `overlap` past the selection; a shape ending at the selection would leave a sliver of
@@ -114,7 +114,7 @@ export function buildGroundSolids(
   const rim = keep(keep(selection.offset(past, 'Miter')).offset(past, 'Miter'));
 
   const areas = (list: Polygon[]): CS[] =>
-    list.map((a) => keep(new CrossSection([a.outer.map(px), ...a.holes.map((h) => h.map(px))], 'EvenOdd')));
+    list.map((a) => keep(CrossSection.evenOdd([a.outer.map(px), ...a.holes.map((h) => h.map(px))])));
   // All strokes in one shape: each piece wound counterclockwise, so the Positive fill rule
   // is their union. Minor ways too narrow to print are left out rather than widened.
   const lines = (list: Line[]): CS[] => {
@@ -123,7 +123,7 @@ export function buildGroundSolids(
       if (MINOR.test(l.kind) && width < minWidthPx) return [];
       return strokePolygons(l.path.map(px), Math.max(width, minWidthPx) / 2);
     });
-    return contours.length ? [keep(new CrossSection(contours, 'Positive'))] : [];
+    return contours.length ? [keep(new CrossSection(contours))] : [];
   };
   // Union, cut to the rim (`rim`), minus what's already taken; specks too small to print go.
   // Null for nothing (manifold-3d won't make an empty shape from no contours).
@@ -141,7 +141,8 @@ export function buildGroundSolids(
     if (taken) shape = keep(CrossSection.difference(shape, taken));
     const pieces = shape.decompose().map(keep).filter((p) => p.area() >= minWidthPx * minWidthPx);
     if (!pieces.length) return null;
-    shape = keep(CrossSection.compose(pieces));
+    // The pieces are disjoint, so their union puts them together (compose is gone in 4.0).
+    shape = keep(CrossSection.union(pieces));
     taken = taken ? keep(CrossSection.union(taken, shape)) : shape;
     return shape;
   };
@@ -316,11 +317,14 @@ function carvedByBooleans(
   const made: InstanceType<Wasm['Manifold']>[] = [];
   const keep = <T extends InstanceType<Wasm['Manifold']>>(m: T) => (made.push(m), m);
   try {
-    const block = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(verts), triVerts: Uint32Array.from(tris) })));
+    // Degenerate triangles dropped at ingest is removeDegenerates() now (4.0).
+    const whole = new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(verts), triVerts: Uint32Array.from(tris) }));
+    const block = keep(whole.removeDegenerates());
+    whole.delete();
     if (block.status() !== 'NoError') return null;
     // The outline, grown by `overlap`, raised into a prism standing on y (in x, −z,
     // extruded, turned up).
-    const section = new CrossSection([ring.map((p) => frame.toLocal(p)).map(([x, z]) => [x, -z] as [number, number])], 'EvenOdd');
+    const section = CrossSection.evenOdd([ring.map((p) => frame.toLocal(p)).map(([x, z]) => [x, -z] as [number, number])]);
     const grown = section.offset(overlap, 'Miter');
     section.delete();
     const prism = keep(Manifold.extrude(grown, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]));
@@ -350,8 +354,11 @@ function carvedByBooleans(
         });
         try {
           const mesh = new Mesh({ numProp: 3, vertProperties: p, triVerts: Uint32Array.from({ length: p.length / 3 }, (_, i) => i) });
-          mesh.merge();
-          const m = keep(new Manifold(mesh));
+          // merge() hands the merge vectors back as a copy now (4.0), it no longer writes
+          // them in place; and degenerate triangles dropped at ingest is removeDegenerates().
+          const whole = new Manifold(mesh.merge());
+          const m = keep(whole.removeDegenerates());
+          whole.delete();
           if (m.status() === 'NoError' && !m.isEmpty()) cuts.push(m);
         } catch {
           // Not carved.
@@ -399,8 +406,9 @@ function steepGround(wasm: Wasm, grid: Grid, ground: (h: number) => number, mete
     }
   }
   if (!rects.length) return [];
-  // All wound the same way, so the Positive fill rule is their union.
-  return [keep(new wasm.CrossSection(rects.map((q) => (signedArea(q) > 0 ? q : [...q].reverse())), 'Positive'))];
+  // All wound the same way, so the Positive fill rule is their union (the constructor's
+  // own rule since 4.0).
+  return [keep(new wasm.CrossSection(rects.map((q) => (signedArea(q) > 0 ? q : [...q].reverse()))))];
 }
 
 // The shape cut into tiles along grid lines (halving it again and again: each round cuts

@@ -288,13 +288,16 @@ export function buildPrintPieces(
         try {
           const { Manifold, Mesh, CrossSection } = wasm;
           if (!prism) {
-            const section = new CrossSection([local.map(([x, z]) => [x, -z] as [number, number])], 'EvenOdd');
+            const section = CrossSection.evenOdd([local.map(([x, z]) => [x, -z] as [number, number])]);
             prism = Manifold.extrude(section, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]);
             section.delete();
           }
           const mesh = new Mesh({ numProp: 3, vertProperties: t, triVerts: new Uint32Array(t.length / 3).map((_, i) => i) });
-          mesh.merge();
-          const solid = new Manifold(mesh);
+          // merge() hands the merge vectors back as a copy now (4.0), it no longer writes
+          // them in place; and degenerate triangles dropped at ingest is removeDegenerates().
+          const whole = new Manifold(mesh.merge());
+          const solid = whole.removeDegenerates();
+          whole.delete();
           if (solid.status() === 'NoError' && !solid.isEmpty()) {
             const piece = solid.intersect(prism);
             const out = piece.getMesh();

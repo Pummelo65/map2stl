@@ -7,7 +7,7 @@
 // plate, the small and the high left out, the rest standing on pillars of its part's color.
 
 import type { PrintModel, PrintPart } from './export';
-import { corners, flatten, looseEdges, mend, numbersOf, triangles as keyed, welded, type Triangle } from './shells';
+import { corners, flatten, looseEdges, mend, numbersOf, triangles as keyed, welded as weldedShell, type Triangle } from './shells';
 import { TERRAIN } from './part-names';
 
 export interface MergeResult {
@@ -158,6 +158,14 @@ function grow(m: Solid, n: number): Solid {
 // faces are on — over all the shells together, as a slicer counts them: two shells the union
 // left touching along an edge are as pinched as one touching itself.
 function readBack(out: Float32Array): { shells: Triangle[][]; leftOut: number; pinched: number } {
+  // The union's hairline edges welded BEFORE the grid snap, one shell at a time. Manifold-3d
+  // 4.0 resolves the seams of nearly coincident faces to details a fraction of a micron
+  // across (3.5 left slivers there); snapped unwelded, two corners a fraction of the grid
+  // step apart round onto opposite sides of it and the faces around them fold across each
+  // other. The weld takes the hairline edge away instead, the link condition keeping every
+  // shell closed.
+  const fine = mend(corners(out));
+  const welded = [...fine.solids.map((shell) => weldedShell(shell)), ...fine.left.map((shell) => weldedShell(shell))];
   // The union's vertices snapped onto the file's own grid, a thousandth of a millimetre —
   // the three decimals every coordinate is written with. The union leaves slivers a few
   // float steps across at the seams of the pieces it joined; at this grid their ends are one
@@ -167,14 +175,15 @@ function readBack(out: Float32Array): { shells: Triangle[][]; leftOut: number; p
   // three decimals from two vertices: a triangle without area in the file, one of the
   // thousands the mesh checkers counted. A thousandth of a millimetre is far under
   // anything a nozzle draws.
-  for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e3) / 1e3;
-  const mended = mend(corners(out));
+  const flat = numbersOf(welded);
+  for (let i = 0; i < flat.length; i++) flat[i] = Math.round(flat[i] * 1e3) / 1e3;
+  const mended = mend(corners(flat));
   // The seams of the union leave slivers a few thousandths wide, which the snapping folds
   // across each other: their short edges are welded first (shells.ts), then the flat
   // triangles the mending's own merges and moves leave behind go the way of the snapped
   // ones: their between-corner moves onto the nearer end, the shell stays closed.
-  const whole = mended.left.filter((shell) => !looseEdges(flatten(welded(shell))));
-  const shells = [...mended.solids.map((shell) => flatten(welded(shell))), ...whole];
+  const whole = mended.left.filter((shell) => !looseEdges(flatten(weldedShell(shell))));
+  const shells = [...mended.solids.map((shell) => flatten(weldedShell(shell))), ...whole];
   return { shells, leftOut: mended.left.length - whole.length, pinched: crowdedEdges(shells.flat()) };
 }
 
@@ -447,7 +456,7 @@ export function partSolids(wasm: Wasm, part: PrintPart): { ok: InstanceType<Wasm
     // left pinched after all that is regularized (readUnited) — manifold-3d's
     // simplification takes pinches away, but folds a steep or crowded surface across itself
     // doing so, so it is the last resort.
-    const solids = mended.solids.map(welded);
+    const solids = mended.solids.map((shell) => weldedShell(shell));
     for (const shell of solids) {
       const m = solid(wasm, shell);
       // A shell closed and wound outward is normally taken; one that isn't is left out too.
@@ -473,8 +482,11 @@ function solid(wasm: Wasm, shell: Triangle[]): InstanceType<Wasm['Manifold']> | 
   });
   try {
     const mesh = new Mesh({ numProp: 3, vertProperties: verts, triVerts: Uint32Array.from({ length: shell.length * 3 }, (_, i) => i) });
-    mesh.merge();
-    const m = new Manifold(mesh);
+    // merge() hands the merge vectors back as a copy now (4.0), it no longer writes them in
+    // place; and degenerate triangles dropped at ingest is removeDegenerates().
+    const whole = new Manifold(mesh.merge());
+    const m = whole.removeDegenerates();
+    whole.delete();
     if (m.status() === 'NoError' && !m.isEmpty()) return m;
     m.delete();
   } catch {

@@ -34,7 +34,7 @@
     "earcut": "^3.3.0",
     "fflate": "^0.8.3",
     "geotiff": "^3.0.5",
-    "manifold-3d": "^3.5.4",
+    "manifold-3d": "^4.0.0",
     "maplibre-gl": "^6.15.0",
     "pbf": "^5.1.2",
     "polygon-clipping": "^0.15.7",

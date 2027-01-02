@@ -189,9 +189,12 @@ export function toSolid(wasm: Wasm, shell: Shell, origin: Pt): Solid | null {
   const order = new Uint32Array(shell.tris);
   for (let attempt = 0; ; attempt++) {
     const mesh = new wasm.Mesh({ numProp: 3, vertProperties: verts, triVerts: order });
-    mesh.merge();
     try {
-      const m = new wasm.Manifold(mesh);
+      // merge() hands the merge vectors back as a copy now (4.0), it no longer writes them
+      // in place; and degenerate triangles dropped at ingest is removeDegenerates().
+      const whole = new wasm.Manifold(mesh.merge());
+      const m = whole.removeDegenerates();
+      whole.delete();
       if (m.status() === 'NoError' && !m.isEmpty()) {
         // Wound the other way round (a publisher's faces looking inward): turned outside out.
         if (m.volume() >= 0) return m;
