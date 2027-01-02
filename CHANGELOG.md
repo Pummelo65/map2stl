@@ -43,6 +43,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resort only, after the union and the mending: on a steep or crowded surface it
   folds triangles across each other. The Hamburg hall export went from 6,794
   crossings to 24, Hannover from 51 to 4, Bienenbüttel from 3 to 1.
+- Hamburg's detailed roofs are rebuilt without booleans. A body the city published
+  so that it won't close (a quarter to a third of the buildings) used to stand as one
+  solid per roof plane, grown a hair and united — and the union of planes stacked over
+  each other left thousands of faces crossing: the hall's body alone carried 4,195
+  crossing pairs before the merge. It is now a heightfield, the way a terrain is built:
+  on a lattice half a nozzle wide, every lattice point takes the height of the highest
+  roof face above it, cells on one plane are laid in one piece, the outline is skirted
+  down to the body's lowest point and the base is capped — every edge on exactly two
+  faces by construction, nothing to pinch or cross; the hall's rebuilt body has none
+  where it had 4,195, and the reader is faster for it. Walls published facing slightly
+  up don't count as roof (a lattice point on one stood a needle on the roof), and holes
+  a few cells wide, too narrow to print, are closed. The reader-level gable test still
+  gives exactly the two prisms' volume, and a body's volume stays within a tenth of a
+  percent of the old build's. The file carries more triangles for such a body (the
+  hall's about 100,000, every rim point kept so the skirt meets a corner at each step).
+  Not solved by this, and named in the roadmap: where such a body is united with a roof
+  structure or an overlapping neighbour, the union leaves slivers along the cut. The
+  hall export went from 19 to 13 crossing pairs in the buildings; the centre square
+  from 272 to 195, its edges on four faces from 6 to 4 and its pieces that could not be
+  made solid from 13 to 6, with one more building showing its detailed roof.
 
 ## [1.0.2] - 2026-11-15
 

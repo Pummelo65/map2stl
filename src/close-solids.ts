@@ -18,7 +18,6 @@ type Solid = InstanceType<Wasm['Manifold']>;
 const [WELD, CUT] = [0.0005, 0.004];
 // A rebuilt plane region grows this far past its rim (metres; 0.05 mm), the more the wider
 // it is, so neighbouring regions overlap it by a hair instead of pinching the united body.
-const GROW = 0.00005;
 
 // A face as published: its outer ring, wound counter-clockwise seen from outside (that alone
 // says which side is outside; the holes may be wound either way).
@@ -258,189 +257,358 @@ export function narrowest(shell: Shell): number {
   return best;
 }
 
-// What stands under a surface that won't close: its roof, plane by plane — every group of
-// same-plane upward-facing triangles becomes one solid standing on the surface's lowest
-// point, the roof faces on top, the sides vertical, the footprint flat at the bottom. What
-// faced down is filled in, and a wall comes from the ground under the roof's edge: the
-// result has no overhang, which is what a print wants, and keeps the roofscape as
-// published. Each region is a hair wider than published about its own middle: where two
-// planes meet, the solids then overlap by a hair instead of meeting on the exact line
-// under their shared edge — met exactly, the united body pinches there (an edge four faces
-// are on, which a slicer welds into a defect; that is why the rebuild once was withdrawn).
-// Plane regions, not single triangles, keep the union small: a roof face triangulated into
-// thousands of corners is one solid. Null where nothing printable stands.
+// How far (metres) a cell's four corners may leave the plane its piece lies in.
+const PLANAR = 0.01;
+// The most cells a lattice may have; a wider step is taken rather than more.
+const MOST_CELLS = 400000;
+
+// What stands under a surface that won't close: a heightfield, the way a terrain is built — no
+// booleans, nothing to pinch or cross. A lattice half a nozzle wide lies over the plan; every
+// lattice point takes the height of the highest upward face above it, a cell belongs to the body
+// where a face covers its middle (corners no face reaches continue that face's plane, so the
+// body reaches the roof's edge from within half a cell), and the top is laid over cells on one
+// plane in one piece, the rest one by one. Every rim point stays a corner of the top, the outline
+// is skirted down to the surface's lowest point and that base is capped: every edge on exactly
+// two faces, by construction. What faced down is filled in, and a wall comes from the ground
+// under the roof's edge: the result has no overhang, which is what a print wants, and keeps the
+// roofscape as published, to the lattice. `nozzleM` is a nozzle width in metres. Null where
+// nothing printable stands.
 // The triangles are the ones closeShell() made (wound counter-clockwise seen from outside,
 // whether or not the shell closes), `origin` the point they are relative to.
-export function underUpward(wasm: Wasm, shell: Shell, origin: Pt): Solid | null {
-  const baseZ = shell.points.reduce((m, p) => Math.min(m, p[2]), Infinity);
-  // The upward triangles by plane: a plane is its unit normal and its distance along it; a
-  // triangle joins the first plane near enough (the same roof face published in pieces,
-  // whose corners sit a hair apart and whose small triangles' normals wobble accordingly —
-  // groups split too fine would overlap themselves in hair-thin wedges the union answers
-  // with sheets of no area).
-  const planes: { n: Pt; d: number; tris: number[][] }[] = [];
-  for (let t = 0; t + 2 < shell.tris.length; t += 3) {
-    const [i, j, k] = [shell.tris[t], shell.tris[t + 1], shell.tris[t + 2]];
-    const [a, b, c] = [shell.points[i], shell.points[j], shell.points[k]];
+export function underUpward(wasm: Wasm, shell: Shell, origin: Pt, nozzleM = 0.5): Solid | null {
+  const { points: P, tris: T } = shell;
+  let baseZ = Infinity;
+  for (const p of P) baseZ = Math.min(baseZ, p[2]);
+  // The upward faces, with the height of each over a point of the plan.
+  const faces: { a: Pt; b: [number, number]; c: [number, number]; x0: number; x1: number; y0: number; y1: number; det: number; h: (x: number, y: number) => number }[] = [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let t = 0; t + 2 < T.length; t += 3) {
+    const [a, b, c] = [P[T[t]], P[T[t + 1]], P[T[t + 2]]];
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     const w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     const len = Math.hypot(w[0], w[1], w[2]);
-    // Not facing up (a wall, a ceiling): a nearly vertical face's solid would be a wall of
-    // its own, nothing stands under it that the roof asked for.
-    if (w[2] <= 0.05 * len) continue;
-    const n: Pt = [w[0] / len, w[1] / len, w[2] / len];
-    const d = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
-    let p = planes.findIndex((q) => Math.abs(q.n[0] - n[0]) < 1e-4 && Math.abs(q.n[1] - n[1]) < 1e-4 && Math.abs(q.n[2] - n[2]) < 1e-4 && Math.abs(q.d - d) < 1e-4);
-    if (p < 0) { planes.push({ n, d, tris: [] }); p = planes.length - 1; }
-    planes[p].tris.push([i, j, k]);
+    // Not facing up (a wall, a ceiling): nothing stands under it that the roof asked for.
+    if (!len || w[2] <= 0.05 * len || w[2] / 2 < 1e-9) continue;
+    // A wall published facing slightly up, thinner in plan than half a lattice step: a lattice
+    // point falling on it would take the wall's plane a step up or down — a needle on the roof.
+    // Not stood under; that thin, nothing under 45° stands a tenth of a millimetre anyway.
+    const rim = Math.hypot(a[0] - b[0], a[1] - b[1]) + Math.hypot(b[0] - c[0], b[1] - c[1]) + Math.hypot(c[0] - a[0], c[1] - a[1]);
+    if (rim && w[2] / rim < nozzleM / 4 && w[2] < Math.hypot(w[0], w[1])) continue;
+    const [fx0, fx1] = [Math.min(a[0], b[0], c[0]), Math.max(a[0], b[0], c[0])];
+    const [fy0, fy1] = [Math.min(a[1], b[1], c[1]), Math.max(a[1], b[1], c[1])];
+    x0 = Math.min(x0, fx0); x1 = Math.max(x1, fx1); y0 = Math.min(y0, fy0); y1 = Math.max(y1, fy1);
+    // The denominator of the barycentric coordinates in the plan.
+    const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    faces.push({ a, b: [b[0], b[1]], c: [c[0], c[1]], x0: fx0, x1: fx1, y0: fy0, y1: fy1, det, h: (x, y) => a[2] - (w[0] * (x - a[0]) + w[1] * (y - a[1])) / w[2] });
   }
-  const solids: Solid[] = [];
-  for (const plane of planes) {
-    // How many of the plane's triangles use each edge; edges of one run round the region's
-    // rim (the shell's points are welded, so a corner two triangles share is one number).
-    const use = new Map<string, { a: number; b: number; c: number; seen: boolean }>();
-    for (const [i, j, k] of plane.tris) for (const [a, b] of [[i, j], [j, k], [k, i]] as const) {
-      const key = a < b ? `${a},${b}` : `${b},${a}`;
-      const e = use.get(key);
-      if (e) e.c++;
-      else use.set(key, { a: Math.min(a, b), b: Math.max(a, b), c: 1, seen: false });
+  if (!faces.length || !(x1 > x0) || !(y1 > y0)) return null;
+  let g = nozzleM / 2;
+  let nx = Math.max(1, Math.ceil((x1 - x0) / g - 1e-9));
+  let ny = Math.max(1, Math.ceil((y1 - y0) / g - 1e-9));
+  while (nx * ny > MOST_CELLS) {
+    g *= 2;
+    nx = Math.max(1, Math.ceil((x1 - x0) / g - 1e-9));
+    ny = Math.max(1, Math.ceil((y1 - y0) / g - 1e-9));
+  }
+  const X = (i: number): number => x0 + i * g;
+  const Y = (j: number): number => y0 + j * g;
+  const W = nx + 1;
+  const key = (i: number, j: number): number => j * W + i;
+  const I = (k: number): number => k % W;
+  const J = (k: number): number => Math.floor(k / W);
+  const top = new Float64Array(W * (ny + 1)).fill(-Infinity);
+  const under = new Int32Array(nx * ny).fill(-1);
+  // Whether a plan point lies on a face (edges and corners count).
+  const on = (f: (typeof faces)[number], x: number, y: number): boolean => {
+    const { a, b, c, det } = f;
+    const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / det;
+    const v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
+    return u >= -1e-9 && v >= -1e-9 && u + v <= 1 + 1e-9;
+  };
+  const clamp = (v: number, m: number): number => Math.min(m, Math.max(0, v));
+  faces.forEach((f, k) => {
+    // Lattice points on the face take its height where it is the highest.
+    for (let j = Math.max(0, Math.ceil((f.y0 - y0) / g - 1e-9)); j <= Math.min(ny, Math.floor((f.y1 - y0) / g + 1e-9)); j++)
+      for (let i = Math.max(0, Math.ceil((f.x0 - x0) / g - 1e-9)); i <= Math.min(nx, Math.floor((f.x1 - x0) / g + 1e-9)); i++) {
+        const [x, y] = [X(i), Y(j)];
+        if (!on(f, x, y)) continue;
+        const h = f.h(x, y);
+        if (h > top[key(i, j)]) top[key(i, j)] = h;
+      }
+    // Cells whose middle the face covers.
+    for (let j = clamp(Math.ceil((f.y0 - y0) / g - 0.5), ny - 1); j <= clamp(Math.floor((f.y1 - y0) / g - 0.5), ny - 1); j++)
+      for (let i = clamp(Math.ceil((f.x0 - x0) / g - 0.5), nx - 1); i <= clamp(Math.floor((f.x1 - x0) / g - 0.5), nx - 1); i++) {
+        if (under[j * nx + i] < 0 && on(f, X(i) + g / 2, Y(j) + g / 2)) under[j * nx + i] = k;
+      }
+  });
+  const cornersOf = (i: number, j: number): [number, number][] => [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+  const h4 = (i: number, j: number): number[] => cornersOf(i, j).map(([ci, cj]) => top[key(ci, cj)]);
+  // Corners no face reaches take the height of a face over their cell's middle.
+  const fillCorners = (i: number, j: number): void => {
+    const f = faces[under[j * nx + i]];
+    for (const [ci, cj] of cornersOf(i, j)) if (top[key(ci, cj)] === -Infinity) top[key(ci, cj)] = f.h(X(ci), Y(cj));
+  };
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (under[j * nx + i] >= 0) fillCorners(i, j);
+  // Cells level with the base — the ground a body stands on, published facing up too: sheets of
+  // no thickness, not part of the body.
+  const flat = baseZ + nozzleM / 40;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    if (under[j * nx + i] >= 0 && h4(i, j).every((h) => h < flat)) under[j * nx + i] = -1;
+  }
+  // Two cells meeting only at a corner would pinch the outline there: one of the other two joins,
+  // taking an in-cell's face for the corners no face reaches.
+  for (let again = true; again;) {
+    again = false;
+    for (let j = 1; j < ny; j++) for (let i = 1; i < nx; i++) {
+      const q = cornersOf(i - 1, j - 1).map(([ci, cj]) => cj * nx + ci);
+      const ins = q.map((c) => under[c] >= 0);
+      if (!((ins[0] && ins[2] && !ins[1] && !ins[3]) || (!ins[0] && !ins[2] && ins[1] && ins[3]))) continue;
+      const add = ins[0] ? 1 : 0;
+      under[q[add]] = under[q[ins[0] ? 0 : 1]];
+      fillCorners(...cornersOf(i - 1, j - 1)[add]);
+      again = true;
     }
-    const rim = [...use.values()].filter((e) => e.c !== 2);
-    const leaving = new Map<number, { e: (typeof rim)[number]; to: number }[]>();
-    for (const e of rim) {
-      (leaving.get(e.a) ?? leaving.set(e.a, []).get(e.a)!).push({ e, to: e.b });
-      (leaving.get(e.b) ?? leaving.set(e.b, []).get(e.b)!).push({ e, to: e.a });
+  }
+  const isIn = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < nx && j < ny && under[j * nx + i] >= 0;
+  // Pits in the footprint — holes a few cells wide, too narrow to print, left where only a
+  // wall covered a cell's middle: closed from the cells round them, which lend them a face.
+  {
+    const seen = new Uint8Array(nx * ny);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      if (under[j * nx + i] >= 0 || seen[j * nx + i]) continue;
+      const pit: [number, number][] = [[i, j]];
+      seen[j * nx + i] = 1;
+      let enclosed = true;
+      const around: number[] = [];
+      for (let q = 0; q < pit.length; q++) {
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const pi = pit[q][0] + di, pj = pit[q][1] + dj;
+          if (!isIn(pi, pj) && (pi < 0 || pj < 0 || pi >= nx || pj >= ny)) { enclosed = false; continue; }
+          if (isIn(pi, pj)) around.push(pj * nx + pi);
+          else if (!seen[pj * nx + pi]) { seen[pj * nx + pi] = 1; pit.push([pi, pj]); }
+        }
+      }
+      // A pit: at most nine cells, three cells across. A slot: no row (or no column) of it more
+      // than two cells long, however far it runs — a cell-wide slot prints as nothing either way.
+      const rows = new Map<number, number>(), columns = new Map<number, number>();
+      for (const [a, b] of pit) { rows.set(b, (rows.get(b) ?? 0) + 1); columns.set(a, (columns.get(a) ?? 0) + 1); }
+      const widest = Math.max(0, ...rows.values()), deepest = Math.max(0, ...columns.values());
+      const xs = pit.map(([a]) => a), ys = pit.map(([, b]) => b);
+      const small = pit.length <= 9 && Math.max(...xs) - Math.min(...xs) <= 2 && Math.max(...ys) - Math.min(...ys) <= 2;
+      const slot = Math.min(widest, deepest) <= 2;
+      if (!enclosed || !around.length || !(small || slot)) continue;
+      const from = under[around[0]];
+      for (const [ci, cj] of pit) under[cj * nx + ci] = from;
+      for (const [ci, cj] of pit) fillCorners(ci, cj);
     }
-    // Rim edges into loops; only closed ones hold a region.
-    const loops: number[][] = [];
-    for (const e of rim) {
-      if (e.seen) continue;
-      e.seen = true;
-      const loop = [e.a];
-      let at = e.b;
-      let closed = false;
+  }
+  // Cells on one plane, flooded from each in turn; the rest on their own.
+  const group = new Int32Array(nx * ny).fill(-1);
+  const groups: [number, number][][] = [];
+  const allCells: [number, number][] = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    if (!isIn(i, j)) continue;
+    allCells.push([i, j]);
+    if (group[j * nx + i] >= 0) continue;
+    const [z00, z10, , z01] = h4(i, j);
+    const B = (z10 - z00) / g, C = (z01 - z00) / g, A = z00 - B * X(i) - C * Y(j);
+    const fits = (ci: number, cj: number): boolean => cornersOf(ci, cj).every(([px, py]) => Math.abs(top[key(px, py)] - (A + B * X(px) + C * Y(py))) <= PLANAR);
+    const cells: [number, number][] = [[i, j]];
+    group[j * nx + i] = groups.length;
+    if (fits(i, j)) {
+      for (let at = 0; at < cells.length; at++) {
+        const [ci, cj] = cells[at];
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const pi = ci + di, pj = cj + dj;
+          if (!isIn(pi, pj) || group[pj * nx + pi] >= 0 || !fits(pi, pj)) continue;
+          group[pj * nx + pi] = groups.length;
+          cells.push([pi, pj]);
+        }
+      }
+    }
+    groups.push(cells);
+  }
+  // The mesh: rim points of the top and the base's points under them, each made once.
+  const points: Pt[] = [];
+  const tris: number[] = [];
+  const corner = new Int32Array(W * (ny + 1)).fill(-1);
+  const foot = new Int32Array(W * (ny + 1)).fill(-1);
+  const below = (i: number, j: number): number => {
+    const k = key(i, j);
+    if (foot[k] < 0) { foot[k] = points.length; points.push([X(i), Y(j), baseZ]); }
+    return foot[k];
+  };
+  // A rim point standing no higher than the base is the base's own point, so the top meets the
+  // base there in one edge instead of two.
+  const at = (i: number, j: number): number => {
+    const k = key(i, j);
+    if (top[k] <= baseZ) return below(i, j);
+    if (corner[k] < 0) { corner[k] = points.length; points.push([X(i), Y(j), top[k]]); }
+    return corner[k];
+  };
+  // The rim of a set of cells: its unit edges, each with the set on its left, strung into loops
+  // by always taking the leftmost turn. A set touching itself at a corner has a rim that passes
+  // through that corner twice, one walk round two lobes: each lobe is cut off as a loop of its own.
+  const rims = (cells: [number, number][], member: (i: number, j: number) => boolean = isIn): number[][] => {
+    const out = new Map<number, number[]>();
+    const add = (a: number, b: number): void => { const l = out.get(a); if (l) l.push(b); else out.set(a, [b]); };
+    for (const [i, j] of cells) {
+      if (!member(i, j - 1)) add(key(i, j), key(i + 1, j));
+      if (!member(i + 1, j)) add(key(i + 1, j), key(i + 1, j + 1));
+      if (!member(i, j + 1)) add(key(i + 1, j + 1), key(i, j + 1));
+      if (!member(i - 1, j)) add(key(i, j + 1), key(i, j));
+    }
+    const used = new Set<number>();
+    const walks: number[][] = [];
+    for (const [a0, firsts] of out) for (const first of firsts) {
+      if (used.has(a0 * W * (ny + 1) + first)) continue;
+      const walk = [a0];
+      let x = a0, y = first;
       for (;;) {
-        loop.push(at);
-        if (at === loop[0]) { loop.pop(); closed = true; break; }
-        const next = (leaving.get(at) ?? []).find((x) => !x.e.seen);
-        if (!next) break;
-        next.e.seen = true;
-        at = next.to;
+        used.add(x * W * (ny + 1) + y);
+        if (y === a0) break;
+        walk.push(y);
+        const d = [I(y) - I(x), J(y) - J(x)];
+        const cands = (out.get(y) ?? []).filter((b) => !used.has(y * W * (ny + 1) + b));
+        if (!cands.length) break;
+        let best = cands[0], bestTurn = -Infinity;
+        for (const b of cands) {
+          const o = [I(b) - I(y), J(b) - J(y)];
+          const turn = Math.atan2(d[0] * o[1] - d[1] * o[0], d[0] * o[0] + d[1] * o[1]);
+          if (turn > bestTurn) { bestTurn = turn; best = b; }
+        }
+        x = y; y = best;
       }
-      if (closed && loop.length >= 3) loops.push(loop);
+      walks.push(walk);
     }
-    if (!loops.length) continue;
-    // The plane's own 2D, right-handed about its normal, so earcut cuts the top in it.
-    const o = shell.points[plane.tris[0][0]];
-    const raw = [shell.points[plane.tris[0][1]][0] - o[0], shell.points[plane.tris[0][1]][1] - o[1], shell.points[plane.tris[0][1]][2] - o[2]];
-    const exLen = Math.hypot(raw[0], raw[1], raw[2]) || 1;
-    const ex: Pt = [raw[0] / exLen, raw[1] / exLen, raw[2] / exLen];
-    const ey: Pt = [plane.n[1] * ex[2] - plane.n[2] * ex[1], plane.n[2] * ex[0] - plane.n[0] * ex[2], plane.n[0] * ex[1] - plane.n[1] * ex[0]];
-    const xy = (i: number): [number, number] => {
-      const q = shell.points[i];
-      const r = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
-      return [r[0] * ex[0] + r[1] * ex[1] + r[2] * ex[2], r[0] * ey[0] + r[1] * ey[1] + r[2] * ey[2]];
-    };
-    const area = (loop: number[]): number => {
-      let s = 0;
-      for (let x = 0; x < loop.length; x++) { const [ax, ay] = xy(loop[x]); const [bx, by] = xy(loop[(x + 1) % loop.length]); s += ax * by - bx * ay; }
-      return s / 2;
-    };
-    const inside = (loop: number[], pt: [number, number]): boolean => {
-      let inn = false;
-      for (let x = 0; x < loop.length; x++) {
-        const [ax, ay] = xy(loop[x]); const [bx, by] = xy(loop[(x + 1) % loop.length]);
-        if ((ay > pt[1]) !== (by > pt[1]) && pt[0] < ((bx - ax) * (pt[1] - ay)) / (by - ay) + ax) inn = !inn;
+    const loops: number[][] = [];
+    const pending = walks.slice();
+    while (pending.length) {
+      const walk = pending.pop()!;
+      const seenAt = new Map<number, number>();
+      let again = -1;
+      for (let q = 0; q < walk.length && again < 0; q++) {
+        if (seenAt.has(walk[q])) again = q;
+        else seenAt.set(walk[q], q);
       }
-      return inn;
+      if (again < 0) { if (walk.length >= 3) loops.push(walk); continue; }
+      const first = seenAt.get(walk[again])!;
+      const a = walk.slice(first, again), b = [...walk.slice(again), ...walk.slice(0, first)];
+      if (a.length >= 3) pending.push(a);
+      if (b.length >= 3) pending.push(b);
+    }
+    return loops;
+  };
+  const area2 = (loop: number[]): number => {
+    let s = 0;
+    for (let q = 0; q < loop.length; q++) { const a = loop[q], b = loop[(q + 1) % loop.length]; s += I(a) * J(b) - I(b) * J(a); }
+    return s;
+  };
+  // A hole-free rim loop, wound with the set on its left, as triangles over its own points —
+  // every point kept, so the faces next to it meet a corner at each step of the lattice. Wound
+  // upward for a top, downward for a base.
+  const earclip = (loop: number[], upward: boolean): void => {
+    const n = loop.length;
+    const prev = new Int32Array(n), next = new Int32Array(n);
+    for (let q = 0; q < n; q++) { prev[q] = (q + n - 1) % n; next[q] = (q + 1) % n; }
+    const xi = loop.map(I), yj = loop.map(J);
+    const turn = (a: number, v: number, b: number): number => (xi[v] - xi[a]) * (yj[b] - yj[a]) - (xi[b] - xi[a]) * (yj[v] - yj[a]);
+    const alive = new Uint8Array(n).fill(1);
+    const vertex = upward ? at : below;
+    const emit = (a: number, v: number, b: number): void => {
+      const [ka, kv, kb] = [loop[a], loop[v], loop[b]];
+      tris.push(vertex(I(ka), J(ka)), upward ? vertex(I(kv), J(kv)) : vertex(I(kb), J(kb)), upward ? vertex(I(kb), J(kb)) : vertex(I(kv), J(kv)));
     };
-    // Which loop a loop sits in (the smallest one that holds it), so holes go to earcut
-    // behind their own outer ring: outers wound counter-clockwise, holes clockwise.
-    const ordered: { loop: number[]; hole: boolean }[] = [];
-    const bySize = [...loops].sort((x, y) => Math.abs(area(y)) - Math.abs(area(x)));
-    const parentOf = new Map<number[], number[]>();
-    for (let x = 0; x < bySize.length; x++) for (let y = x - 1; y >= 0; y--) if (inside(bySize[y], xy(bySize[x][0]))) { parentOf.set(bySize[x], bySize[y]); break; }
-    for (const loop of bySize) if (!parentOf.has(loop)) {
-      ordered.push({ loop: area(loop) < 0 ? [...loop].reverse() : loop, hole: false });
-      for (const h of bySize) if (parentOf.get(h) === loop) ordered.push({ loop: area(h) > 0 ? [...h].reverse() : h, hole: true });
-    }
-    // The top triangles out of earcut, then the same below at the lowest point, walls down
-    // every rim edge. The whole region a hair wider than published about its own middle, z
-    // untouched: where two planes meet, the solids then overlap by a hair instead of
-    // meeting exactly on their shared line (the pinch that got the rebuild withdrawn), and
-    // nothing of the region's walls or bottom sits flush on a neighbour's.
-    let cx = 0, cy = 0, count = 0;
-    for (const { loop } of ordered) for (const i of loop) { cx += shell.points[i][0]; cy += shell.points[i][1]; count++; }
-    if (!count) continue;
-    cx /= count; cy /= count;
-    let reach = 0;
-    for (const { loop } of ordered) for (const i of loop) reach = Math.max(reach, Math.hypot(shell.points[i][0] - cx, shell.points[i][1] - cy));
-    if (!reach) continue;
-    const k = 1 + GROW / reach;
-    const wide = (i: number): Pt => { const q = shell.points[i]; return [cx + (q[0] - cx) * k, cy + (q[1] - cy) * k, q[2]]; };
-    const topAt = new Map<number, number>();
-    const lowAt = new Map<number, number>();
-    const pts: Pt[] = [];
-    const tris: number[] = [];
-    const top = (i: number): number => { let t = topAt.get(i); if (t === undefined) { t = pts.length; topAt.set(i, t); pts.push(wide(i)); } return t; };
-    const low = (i: number): number => { let t = lowAt.get(i); if (t === undefined) { const q = wide(i); t = pts.length; lowAt.set(i, t); pts.push([q[0], q[1], baseZ]); } return t; };
-    const wall = (a: number, b: number): void => { tris.push(low(a), low(b), top(b), low(a), top(b), top(a)); };
-    const rimEdges: [number, number][] = [];
-    const flat: number[] = [];
-    const slot: number[] = [];
-    const holes: number[] = [];
-    for (const { loop, hole } of ordered) {
-      if (hole) holes.push(flat.length / 2);
-      for (let x = 0; x < loop.length; x++) {
-        const i = loop[x];
-        rimEdges.push([i, loop[(x + 1) % loop.length]]);
-        const [x2, y2] = xy(i);
-        flat.push(x2, y2);
-        slot.push(i);
+    // The fattest ear among the next few corners that can be cut: thin fans, cut later where a
+    // roof structure joins the body, make slivers, and slivers are what crossings are made of.
+    const edge2 = (p: number, q: number): number => (xi[p] - xi[q]) ** 2 + (yj[p] - yj[q]) ** 2;
+    const quality = (a: number, v: number, b: number): number => { const t = turn(a, v, b); const e = edge2(a, v) + edge2(v, b) + edge2(b, a); return e ? t / e : 0; };
+    let left = n, cur = 0, sinceClip = 0;
+    while (left > 3) {
+      let bestQ = -1, bestCur = -1, bestA = 0, bestB = 0;
+      for (let c = cur, k = 0; k < 8 && k < left; k++, c = next[c]) {
+        const a = prev[c], b = next[c];
+        if (turn(a, c, b) <= 0) continue;
+        const q = quality(a, c, b);
+        if (q <= bestQ) continue;
+        // No other point of the loop in the ear or on its side.
+        let clear = true;
+        for (let p = next[b]; p !== a; p = next[p]) if (turn(a, c, p) >= 0 && turn(c, b, p) >= 0 && turn(b, a, p) >= 0) { clear = false; break; }
+        if (clear) { bestQ = q; bestCur = c; bestA = a; bestB = b; }
       }
+      if (bestCur >= 0) {
+        emit(bestA, bestCur, bestB);
+        next[bestA] = bestB; prev[bestB] = bestA;
+        cur = bestA; left--; sinceClip = 0;
+        continue;
+      }
+      let a = prev[cur], b = next[cur];
+      let clip = false;
+      if (turn(a, cur, b) > 0) {
+        clip = true;
+        for (let p = next[b]; p !== a; p = next[p]) if (turn(a, cur, p) >= 0 && turn(cur, b, p) >= 0 && turn(b, a, p) >= 0) { clip = false; break; }
+      }
+      if (!clip && sinceClip > left) {
+        // Gone round without a cut (never on a rim as traced): cut where the loop turns most.
+        for (let q = 0; q < n; q++) if (alive[q] && turn(prev[q], q, next[q]) > turn(a, cur, b)) { cur = q; a = prev[q]; b = next[q]; }
+        clip = true;
+      }
+      if (!clip) { cur = b; sinceClip++; continue; }
+      emit(a, cur, b);
+      alive[cur] = 0;
+      next[a] = b; prev[b] = a;
+      cur = a; left--; sinceClip = 0;
     }
-    const cut = earcut(flat, holes.length ? holes : undefined, 2);
-    for (let c = 0; c + 2 < cut.length; c += 3) {
-      const [t0, t1, t2] = [slot[cut[c]], slot[cut[c + 1]], slot[cut[c + 2]]];
-      const [x0, y0] = xy(t0); const [x1, y1] = xy(t1); const [x2, y2] = xy(t2);
-      if ((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0) > 0) tris.push(top(t0), top(t1), top(t2), low(t0), low(t2), low(t1));
-      else tris.push(top(t0), top(t2), top(t1), low(t0), low(t1), low(t2));
+    emit(prev[cur], cur, next[cur]);
+  };
+  // A set of cells as a surface: its parts one by one; a part with holes is cut along the lattice
+  // row over its highest hole, which opens that hole to the cut, until none is left.
+  const surface = (cells: [number, number][], upward: boolean): void => {
+    const member = new Uint8Array(nx * ny);
+    for (const [i, j] of cells) member[j * nx + i] = 1;
+    const inSet = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < nx && j < ny && member[j * nx + i] === 1;
+    const seen = new Uint8Array(nx * ny);
+    for (const [i0, j0] of cells) {
+      if (seen[j0 * nx + i0]) continue;
+      const part: [number, number][] = [[i0, j0]];
+      seen[j0 * nx + i0] = 1;
+      for (let q = 0; q < part.length; q++)
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const i = part[q][0] + di, j = part[q][1] + dj;
+          if (inSet(i, j) && !seen[j * nx + i]) { seen[j * nx + i] = 1; part.push([i, j]); }
+        }
+      const loops = rims(part, inSet);
+      let cut = -1;
+      for (const loop of loops) if (area2(loop) < 0) for (const k of loop) cut = Math.max(cut, J(k));
+      if (cut < 0) { for (const loop of loops) if (area2(loop) > 0) earclip(loop, upward); continue; }
+      surface(part.filter(([, j]) => j < cut), upward);
+      surface(part.filter(([, j]) => j >= cut), upward);
     }
-    for (const [a, b] of rimEdges) wall(a, b);
-    const solid = toSolid(wasm, { points: pts, tris }, origin);
-    if (!solid || solid.volume() <= 0) { solid?.delete(); continue; }
-    solids.push(solid);
+  };
+  for (const cells of groups) {
+    // A cell on its own: two triangles over its corners.
+    if (cells.length === 1) {
+      const [i, j] = cells[0];
+      tris.push(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1));
+      continue;
+    }
+    surface(cells, true);
   }
-  // All united, a few hundred at a time (one union of thousands is slow). Anything failing:
-  // nothing to print, the caller gives way.
-  const BATCH = 256;
-  const batches: Solid[] = [];
-  try {
-    for (let i = 0; i < solids.length; i += BATCH) batches.push(wasm.Manifold.union(solids.slice(i, i + BATCH)));
-    solids.forEach((m) => m.delete());
-    if (!batches.length) return null;
-    const all = batches.length === 1 ? batches[0] : wasm.Manifold.union(batches);
-    if (batches.length > 1) batches.forEach((m) => m.delete());
-    // Where near-parallel regions overlap, the wedges pinch out in faces of no area, and
-    // their seams stay on the body as edges four faces are on: a simplify a tenth of a
-    // millimetre across — far under the line width, far over the noise — collapses them.
-    let clean = all;
-    try {
-      const s = all.simplify(0.0001);
-      if (s && !s.isEmpty() && s.volume() > 0) { all.delete(); clean = s; }
-      else s?.delete();
-    } catch { /* without the simplify, the union as it came */ }
-    if (clean.isEmpty() || clean.volume() <= 0) {
-      clean.delete();
-      return null;
+  // The base over the whole footprint, then the skirt: each rim edge down to the base, facing out.
+  const outline = rims(allCells);
+  surface(allCells, false);
+  for (const loop of outline) {
+    for (let q = 0; q < loop.length; q++) {
+      const [a, b] = [loop[q], loop[(q + 1) % loop.length]];
+      const [ai, aj] = [I(a), J(a)], [bi, bj] = [I(b), J(b)];
+      if (top[a] > baseZ) tris.push(at(ai, aj), below(ai, aj), below(bi, bj));
+      if (top[b] > baseZ) tris.push(top[a] > baseZ ? at(ai, aj) : below(ai, aj), below(bi, bj), at(bi, bj));
     }
-    return clean;
-  } catch {
-    solids.forEach((m) => m.delete());
-    batches.forEach((m) => m.delete());
-    return null;
   }
+  const solid = toSolid(wasm, { points, tris }, origin);
+  if (!solid || solid.volume() <= 0) { solid?.delete(); return null; }
+  return solid;
 }
 
 // A closed surface to measure other things against: the nearest point on it to any point.

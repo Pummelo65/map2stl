@@ -16,8 +16,8 @@
 //   - one within GAP_M of the body is joined to it (bridged);
 //   - one farther off floats in the air: left out;
 //   - a body that won't close is rebuilt as what stands under its roof (underUpward in
-//     close-solids.ts: the roof's planes stand as solids on the body's lowest point,
-//     overhangs filled in); a building whose rebuilt body comes to nothing gives way to the
+//     close-solids.ts: a heightfield on a lattice half a nozzle wide, standing on the body's
+//     lowest point, overhangs filled in); a building whose rebuilt body comes to nothing gives way to the
 //     simpler official model (official3d.ts: the city's LoD2 tiles, then OpenStreetMap's).
 // Measured on the three centre squares (1,278 buildings): two bodies in three close; the
 // rest stand rebuilt under their roof.
@@ -165,7 +165,7 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
   // The body as the city published it, or, where it won't close (a quarter to a third in the
   // centre squares), what stands under its roof: the roofscape as it is, overhangs filled in.
   // Printed, the shape is what matters, not the exact shell.
-  const body = toSolid(wasm, shell, origin) ?? underUpward(wasm, shell, origin);
+  const body = toSolid(wasm, shell, origin) ?? underUpward(wasm, shell, origin, nozzleM);
   if (!body) return null;
   let dropped = 0;
   const joined: Solid[] = [];

@@ -66,6 +66,40 @@ testing).
   and confirm in the same email that a public web page may use it and that printing the
   buildings is fine, so the app doesn't depend on access that could close.
 
+## Exports without slicer repair
+
+Two counts decide whether a 3MF is clean: edges on more than two faces (what a slicer that
+doesn't repair refuses at load) and triangle pairs crossing each other (what a slicer's
+repair counts as self-intersections). Hamburg's rebuilt roof bodies are a heightfield now
+and clean by themselves; what is left comes from the unions around them. Open, in order:
+
+- **Slivers where bodies are united.** A roof structure joined to its body, two
+  neighbouring buildings overlapping (a block's shared walls, grown a hair before the
+  union so they overlap instead of touching): manifold-3d's union leaves slivers along the
+  intersection curves, and the file's thousandth-of-a-millimetre grid folds them into
+  crossing pairs — the hall export's 13 in Buildings, the centre square's 195. Making the
+  bodies' outlines exact made it worse (coincident outlines overlap in long strips), so
+  the fix belongs here: re-triangulate flat patches after the union, or keep the union's
+  output from making slivers at all. `tmp/slicer/two-union.mjs` (in the gitignored test
+  harness) shows two solids through the merge's own union for this.
+- **The centre square's refused edges:** 4 left, from 6; the merge's mending gets them
+  when the slivers above are gone.
+- **Terrain on steep banks:** a handful of crossing pairs per square where the raster
+  climbs steeply (the hall's waterfront: 5, each under 0.08 mm).
+- **The centre square's streets:** one junction where streets meet a square makes 16
+  crossing pairs in the Streets part — grooves of two shapes crossing where both outlines
+  have a tip.
+- **Rebuilt bodies' triangle count:** the lattice is half a nozzle wide and every rim point
+  stays a corner, so the hall's body alone has 100,000 triangles. A lattice a nozzle wide
+  would cut that several-fold.
+- **A print from the 3MF-only export:** the user's first print (2026-12-31) came from a
+  file OrcaSlicer had repaired first. The 3MF-only export loads in QIDI Studio without a
+  message and slices; a print of it is not yet reported.
+
+The two counts are made by `bad-edges.mjs` and `selfx.mjs` on the unpacked 3MF (in the
+gitignored test harness, `tmp/analyze-3mf/scripts/`); OrcaSlicer's `--info` is lenient and
+says `manifold = yes` with four-face edges left.
+
 ## Publishing
 
 What a growing public needs.
