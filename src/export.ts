@@ -14,6 +14,7 @@ import { buildCanopy, canopySolid } from './forest';
 import { buildGroundSolids, OVERLAP_MM, type GroundSolids } from './print-ground';
 import polygonClipping, { type Polygon as PcPolygon } from 'polygon-clipping';
 import { pointInRing, type LngLat } from './geo';
+import { convex, cutToRing } from './cut-to-ring';
 import { JOINT, jointsOf, keyFootprint, pieceAt, piecesOf, pocketFootprint, tabFootprint, type Piece, type PieceSpec, type Pt } from './pieces';
 import { elevationAt } from './terrain';
 import { buildModels } from './viewer/models';
@@ -282,16 +283,28 @@ export function buildPrintPieces(
       if (!inside) continue;
       let tris: Float32Array | null = t;
       if (inside < t.length / 3) {
-        // Crossing the piece's edge: cut to its outline, raised into a prism standing on y
-        // (the outline in x, −z, extruded, turned up).
         let ok = false;
-        try {
-          const { Manifold, Mesh, CrossSection } = wasm;
-          if (!prism) {
-            const section = new CrossSection([local.map(([x, z]) => [x, -z] as [number, number])], 'EvenOdd');
-            prism = Manifold.extrude(section, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]);
-            section.delete();
+        // Crossing the piece's edge. A convex outline: cut in the flat, triangle by triangle,
+        // the cut faces capped flat (cut-to-ring.ts); manifold-3d's boolean, which the other
+        // outlines still go through, triangulates the cut faces of some models wrongly (over
+        // each other, over air), which the slicer counts as self-intersections.
+        if (convex(local)) {
+          const cut = cutToRing(t, local);
+          if (cut?.length) {
+            tris = cut;
+            ok = true;
           }
+        }
+        if (!ok)
+          try {
+            // The outline raised into a prism standing on y (the outline in x, −z, extruded,
+            // turned up).
+            const { Manifold, Mesh, CrossSection } = wasm;
+            if (!prism) {
+              const section = new CrossSection([local.map(([x, z]) => [x, -z] as [number, number])], 'EvenOdd');
+              prism = Manifold.extrude(section, 1e5).translate([0, 0, -5e4]).rotate([-90, 0, 0]);
+              section.delete();
+            }
           const mesh = new Mesh({ numProp: 3, vertProperties: t, triVerts: new Uint32Array(t.length / 3).map((_, i) => i) });
           mesh.merge();
           const solid = new Manifold(mesh);

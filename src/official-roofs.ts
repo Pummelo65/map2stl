@@ -187,6 +187,7 @@ function closeBuilding(wasm: Wasm, b: { body: Face[]; parts: Face[][] } | null, 
       if (!kept || gap > 0) piece.delete();
     }
     let all = joined.length ? wasm.Manifold.union([body, ...joined]) : body;
+    { const g = globalThis as unknown as { __cb?: (x: unknown) => unknown }; if (g.__cb) { const r = g.__cb({ wasm, body, joined, all, origin, nozzleM }); if (r !== undefined) all = r as typeof all; } } // EXPERIMENT hook
     joined.forEach((j) => j.delete());
     // The largest piece is the building; pieces standing on the ground stay (the terrain
     // carries them); the rest are structures of the body that didn't join: near, they are
