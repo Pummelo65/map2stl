@@ -480,6 +480,75 @@ export function flatten(shell: Triangle[]): Triangle[] {
   return list;
 }
 
+// How near (millimeters) two corners of a closed shell must be to be made one: a fiftieth of
+// a millimetre, as far as the objects are grown before their union, far under anything a
+// nozzle draws. The outlines the data brings carry tips cut a few thousandths wide with a
+// barb a fraction of a micron deep (the tidying works in grid pixels); laid over sloping
+// ground, the barb makes a face of the top cross the wall by as much, and a slicer's repair
+// counts that a self-intersection. An edge this short that more than two faces are on is
+// `collapse`'s, before the shells are told apart.
+const WELD = 0.02;
+
+// A closed shell with its edges shorter than WELD welded, one edge at a time: the end with
+// more faces on it keeps its place, the other moves onto it, the faces that squashes go.
+// Only where the two ends have no other corner in common beyond the two across the edge, so
+// every edge stays on two faces and the shell closed. Round for round, a welded edge making
+// new short ones; eight rounds at most.
+export function welded(shell: Triangle[]): Triangle[] {
+  let list = shell.slice();
+  for (let round = 0; round < 8; round++) {
+    // Each corner's faces.
+    const on = new Map<string, Set<number>>();
+    list.forEach((t, i) => t.forEach((k) => { const s = on.get(k); if (s) s.add(i); else on.set(k, new Set([i])); }));
+    // The short edges, each once, shortest first.
+    const short: { a: string; b: string; d: number }[] = [];
+    list.forEach((t) => {
+      for (let e = 0; e < 3; e++) {
+        const [a, b] = [t[e], t[(e + 1) % 3]];
+        if (a >= b) continue;
+        const [p, q] = [xyz(a), xyz(b)];
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        if (d < WELD) short.push({ a, b, d });
+      }
+    });
+    if (!short.length) return list;
+    short.sort((x, y) => x.d - y.d);
+    // The corners a corner is joined to over an edge.
+    const joined = (v: string): Set<string> => {
+      const out = new Set<string>();
+      for (const i of on.get(v)!) for (const k of list[i]) if (k !== v) out.add(k);
+      return out;
+    };
+    let any = false;
+    for (const { a, b } of short) {
+      const fa = on.get(a), fb = on.get(b);
+      if (!fa || !fb) continue;
+      const both = [...fa].filter((i) => fb.has(i));
+      if (both.length !== 2) continue;
+      const across = new Set(both.flatMap((i) => list[i]).filter((k) => k !== a && k !== b));
+      const na = joined(a), nb = joined(b);
+      if (across.size !== 2 || [...na].filter((k) => nb.has(k)).length !== 2 || [...across].some((k) => !na.has(k) || !nb.has(k))) continue;
+      const [keep, gone] = fa.size >= fb.size ? [a, b] : [b, a];
+      for (const i of [...on.get(gone)!]) {
+        const old = list[i];
+        const t = old.map((k) => (k === gone ? keep : k)) as Triangle;
+        list[i] = t;
+        if (t[0] === t[1] || t[1] === t[2] || t[0] === t[2]) {
+          // Squashed flat: gone at the end of the round, and off its corners now.
+          for (const k of new Set(old)) on.get(k)!.delete(i);
+        } else {
+          on.get(keep)!.add(i);
+        }
+      }
+      on.delete(gone);
+      any = true;
+    }
+    if (!any) return list;
+    list = list.filter((t) => t[0] !== t[1] && t[1] !== t[2] && t[0] !== t[2]);
+  }
+  return list;
+}
+
 // What `mend` came to.
 export interface Mended {
   // Solids, wound outward: each shell closed, every edge on two faces but for those more than

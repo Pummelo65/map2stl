@@ -61,8 +61,8 @@ const TIDY = 0.2;
 // triangles would otherwise reach across blocks and be cut at every cell they cross.
 const TILE_CELLS = 8;
 
-// How far, in print millimeters, the ground's rim reaches past the selection and a stepped
-// fill (a street, water) into the ground beside its groove. Solids that only touch, face to
+// How far, in print millimeters, the ground's rim reaches past the selection and a fill into
+// the ground beside its groove. Solids that only touch, face to
 // face in one plane, are the one thing the union (merge.ts) now and then gets wrong: left
 // standing in the groove's wall, a fill's side wall made edges four faces share, which
 // slicers report as non-manifold. A fill reaching into the ground, and a rim past everything
@@ -80,7 +80,7 @@ export function buildGroundSolids(
   // Thinnest detail, in scene units: the step height and the narrowest line.
   stepUnits: number,
   baseDepth: number,
-  // How far the ground's rim reaches past the outline, and a stepped fill into the ground
+  // How far the ground's rim reaches past the outline, and a fill into the ground
   // beside its groove (OVERLAP_MM, in scene units).
   overlap: number,
   // Hears how far along it is (0 to 1) and what it's doing.
@@ -108,7 +108,8 @@ export function buildGroundSolids(
   // selection itself, where they reach its edge. The ground's rim (carvedByBooleans) reaches
   // `overlap` past the selection; a shape ending at the selection would leave a sliver of
   // rim standing in its groove, and one ending at the rim's own wall would lie in that wall's
-  // plane. Ending past it, the fill covers the rim there and stands a hair outside it.
+  // plane. Ending past it, the fill covers the rim there and stands a hair outside it. Grown
+  // round: mitered, an acute corner of the selection grew a spike.
   const past = overlap / metersPerPx;
   const rim = keep(keep(selection.offset(past, 'Miter')).offset(past, 'Miter'));
 
@@ -130,9 +131,12 @@ export function buildGroundSolids(
   const claim = (parts: CS[]): CS | null => {
     if (!parts.length) return null;
     // Simplified before the cut, so a border shared with an earlier layer is exactly that
-    // layer's: the two never overlap.
+    // layer's: the two never overlap. Closed (inlets a hair wide filled) and opened (spikes a
+    // hair wide gone: the data has slivers a few thousandths wide and a millimetre long), and
+    // grown round, so an acute corner comes out a blunt end: a groove ending in a point has
+    // the ground touch itself there, on an edge four faces are on.
     const e = minWidthPx * TIDY;
-    const tidy = keep(keep(keep(keep(CrossSection.union(parts)).offset(e, 'Miter')).offset(-2 * e, 'Miter')).offset(e, 'Miter'));
+    const tidy = keep(keep(keep(keep(keep(keep(CrossSection.union(parts)).offset(e, 'Round')).offset(-2 * e, 'Miter')).offset(e, 'Round')).offset(-e, 'Miter')).offset(e, 'Round'));
     let shape = keep(keep(CrossSection.intersection(tidy, rim)).simplify(minWidthPx * SIMPLIFY));
     if (taken) shape = keep(CrossSection.difference(shape, taken));
     const pieces = shape.decompose().map(keep).filter((p) => p.area() >= minWidthPx * minWidthPx);
@@ -154,39 +158,39 @@ export function buildGroundSolids(
   const tiles = (cs: CS | null) => (cs ? tiled(cs, grid, keep) : []);
 
   // Each kind's fill: from its depth down to a step below its carve, so it overlaps the
-  // terrain under it instead of merely touching it. A stepped one (a street, water) also
-  // reaches `overlap` into the ground beside its groove, cut to the rim again.
+  // terrain under it instead of merely touching it, and every fill reaches `overlap` into the
+  // ground beside its groove, cut to the rim again: its wall runs through the ground, not in
+  // the groove's wall, where the union now and then left it doubled. Every groove is its
+  // shape whole. (A flush fill's groove was cut a hair inside its outline instead; a stepped
+  // fill's wasn't, so where the two met a ridge of ground a hair wide stayed between the
+  // grooves: printed as nothing, and in the terrain a needle a step tall, on an edge four
+  // faces were.)
   const step = stepUnits;
   const fill = (polys: Poly[], depth: number) => drapedSolids(ctx, polys, -depth * step, -(depth + 2) * step);
   const into = (cs: CS | null) => (cs ? tiled(keep(keep(cs.offset(past, 'Miter')).intersect(rim)), grid, keep) : []);
-  const shapes = { water: tiles(water), streets: tiles(roads), squares: tiles(paved), sand: tiles(sand), rock: tiles(rock), parks: tiles(parks) };
-  // A flush fill's groove, cut a hair inside the fill's outline (a stepped fill reaches into
-  // the ground beside its groove instead): the fill's wall then runs through the ground next
-  // to the groove, not in the groove's wall, where the union now and then left it doubled.
-  // A shape too narrow to be cut narrower is carved as it is.
-  const within = (cs: CS | null, shape: Poly[]) => {
-    if (!cs) return shape;
-    const narrower = tiles(keep(cs.offset(-past, 'Miter')));
-    return narrower.length ? narrower : shape;
-  };
-  const grooves = { squares: within(paved, shapes.squares), sand: within(sand, shapes.sand), rock: within(rock, shapes.rock), parks: within(parks, shapes.parks) };
+  // Every groove is its shape grown by a quarter of the hair: two shapes meeting at a corner
+  // (a square's tip on a street's edge) would have their grooves touch at a point, and the
+  // ground touch itself there, on an edge four faces are on; grown, the grooves overlap there
+  // and the ground is simply not. The fill still reaches three hairs into the ground.
+  const grooves = (cs: CS | null) => (cs ? tiles(keep(cs.offset(past / 4, 'Miter'))) : []);
+  const shapes = { water: grooves(water), streets: grooves(roads), squares: grooves(paved), sand: grooves(sand), rock: grooves(rock), parks: grooves(parks) };
   progress(0.2, 'Laying the streets');
   const streets = fill(into(roads), DEPTH.streets);
   progress(0.55, 'Laying squares, parks and sand');
-  const squares = fill(shapes.squares, DEPTH.flush);
-  const sandSolids = fill(shapes.sand, DEPTH.flush);
-  const rockSolids = fill(shapes.rock, DEPTH.flush);
-  const parkSolids = fill(shapes.parks, DEPTH.flush);
+  const squares = fill(into(paved), DEPTH.flush);
+  const sandSolids = fill(into(sand), DEPTH.flush);
+  const rockSolids = fill(into(rock), DEPTH.flush);
+  const parkSolids = fill(into(parks), DEPTH.flush);
   const waterSolids = fill(into(water), DEPTH.water);
   progress(0.7, 'Carving the terrain');
   // Carved a step below each fill's top: the fill takes that step back.
   const carves = [
     { polys: shapes.water, depth: (DEPTH.water + 1) * step },
     { polys: shapes.streets, depth: (DEPTH.streets + 1) * step },
-    { polys: grooves.squares, depth: (DEPTH.flush + 1) * step },
-    { polys: grooves.sand, depth: (DEPTH.flush + 1) * step },
-    { polys: grooves.rock, depth: (DEPTH.flush + 1) * step },
-    { polys: grooves.parks, depth: (DEPTH.flush + 1) * step },
+    { polys: shapes.squares, depth: (DEPTH.flush + 1) * step },
+    { polys: shapes.sand, depth: (DEPTH.flush + 1) * step },
+    { polys: shapes.rock, depth: (DEPTH.flush + 1) * step },
+    { polys: shapes.parks, depth: (DEPTH.flush + 1) * step },
   ];
   // By manifold-3d, carved or not (the plain tile cut by hand isn't always closed either).
   const terrain =

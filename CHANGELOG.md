@@ -29,6 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now made one solid again by manifold-3d's own simplification — a fiftieth of a
   millimeter at most, far under anything printable — before it goes in and again after
   the union; what can't be mended is counted. The test export went from 21 to 0.
+- Far fewer triangles cross each other in the 3MF — what a slicer's repair counts as
+  self-intersections, and reports only once no edge is left for four faces. Three
+  sources, each mended where it arises. The data's outlines carry tips a few
+  thousandths of a millimetre wide with a barb a fraction of a micron deep; laid over
+  sloping ground, the barb makes faces cross: edges shorter than a fiftieth are now
+  welded before anything else. The ground's grooves are carved from the shapes whole,
+  grown by a hair, and every fill reaches into the ground beside its groove as the
+  streets always did — a ridge of ground a hair wide used to stay between a square's
+  groove and a street's, a needle in the terrain on an edge four faces shared — and
+  the shapes are tidied closed and open with round corners, so no spike a groove
+  could end in remains. And the simplification that takes pinches away is the last
+  resort only, after the union and the mending: on a steep or crowded surface it
+  folds triangles across each other. The Hamburg hall export went from 6,794
+  crossings to 24, Hannover from 51 to 4, Bienenbüttel from 3 to 1.
 
 ## [1.0.2] - 2026-11-15
 

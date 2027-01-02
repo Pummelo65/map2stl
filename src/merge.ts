@@ -7,7 +7,7 @@
 // plate, the small and the high left out, the rest standing on pillars of its part's color.
 
 import type { PrintModel, PrintPart } from './export';
-import { corners, flatten, looseEdges, mend, numbersOf, triangles as keyed, type Triangle } from './shells';
+import { corners, flatten, looseEdges, mend, numbersOf, triangles as keyed, welded, type Triangle } from './shells';
 import { TERRAIN } from './part-names';
 
 export interface MergeResult {
@@ -169,10 +169,12 @@ function readBack(out: Float32Array): { shells: Triangle[][]; leftOut: number; p
   // anything a nozzle draws.
   for (let i = 0; i < out.length; i++) out[i] = Math.round(out[i] * 1e3) / 1e3;
   const mended = mend(corners(out));
-  // The flat triangles the mending's own merges and moves leave behind go the way of the
-  // snapped ones: their between-corner moves onto the nearer end, the shell stays closed.
-  const whole = mended.left.filter((shell) => !looseEdges(flatten(shell)));
-  const shells = [...mended.solids.map(flatten), ...whole];
+  // The seams of the union leave slivers a few thousandths wide, which the snapping folds
+  // across each other: their short edges are welded first (shells.ts), then the flat
+  // triangles the mending's own merges and moves leave behind go the way of the snapped
+  // ones: their between-corner moves onto the nearer end, the shell stays closed.
+  const whole = mended.left.filter((shell) => !looseEdges(flatten(welded(shell))));
+  const shells = [...mended.solids.map((shell) => flatten(welded(shell))), ...whole];
   return { shells, leftOut: mended.left.length - whole.length, pinched: crowdedEdges(shells.flat()) };
 }
 
@@ -437,11 +439,15 @@ export function partSolids(wasm: Wasm, part: PrintPart): { ok: InstanceType<Wasm
   let leftOut = 0;
   for (const tris of bySolid.values()) {
     const mended = mend(keyed(tr, tris));
-    // A model the reader united from faces that nearly coincide touches itself along edges
-    // (a wall standing inside a body, a fin a few microns wide): made one solid first, as a
-    // union's own leftovers are (regularize), for a union of a shell with itself leaves it as
-    // it is.
-    const solids = crowdedEdges(mended.solids.flat()) ? regularize(wasm, mended.solids) : mended.solids;
+    // The hairline edges welded first (shells.ts): a tip of an outline a few thousandths
+    // wide, barbed a fraction of a micron, makes faces cross each other by as much. A model
+    // the reader united from faces that nearly coincide touches itself along edges (a wall
+    // standing inside a body, a fin a few microns wide): it goes in as it is. The union
+    // settles what it can of that, the mending parts the rest (shells.ts), and only what is
+    // left pinched after all that is regularized (readUnited) — manifold-3d's
+    // simplification takes pinches away, but folds a steep or crowded surface across itself
+    // doing so, so it is the last resort.
+    const solids = mended.solids.map(welded);
     for (const shell of solids) {
       const m = solid(wasm, shell);
       // A shell closed and wound outward is normally taken; one that isn't is left out too.
